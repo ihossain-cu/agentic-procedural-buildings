@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+import json
+
+from pydantic import BaseModel, Field
+
+from ..spec import MassDetails, MassingFields
+
+CONVENTIONS = """\
+You control a procedural building generator. A building is a set of rectangular MASSES (wings,
+podiums, towers, setback tiers), listed in order; mass 0 is the main body.
+
+Coordinates (metres): x runs left to right along the front, y runs away from the viewer (front
+facades face -y; negative y is closer to the viewer), z is up. A mass's (x, y) is its footprint
+centre; width is its size in x, depth its size in y.
+- Ground masses (on_top_of = null) stand on the ground and must touch or overlap an earlier ground mass.
+  A wing that projects towards the viewer has a more negative y than the main body.
+- A mass with on_top_of = k stands on the roof of mass k: a setback tier or a tower. Its footprint
+  must lie within mass k's footprint, and mass k must have a flat roof.
+- Storeys: the first storey of a ground mass is ground_floor_height; every other storey is floor_height.
+- Roofs: flat (with parapet_height), gable (ridge_axis x = ridge parallel to the front so the front
+  shows a sloping roof; y = the triangular gable end faces the front), hip, or mansard (steep sides,
+  flat top). height is the rise above the walls (>= 0.5 for gable, hip, mansard).
+
+Details, one entry per mass in the same order:
+- facade: windows_per_floor across the front and back of every storey (sides get a proportional
+  number), window size and sill; storefront = large shop windows on the ground floor (ground masses
+  only); cornice = projecting band at the top of the walls; floor_bands = thin bands between storeys;
+  pilasters = vertical strips between window bays.
+- has_door: an entrance centred on that mass's front (ground masses only; usually the mass that
+  sits furthest forward). has_balconies: a balcony under every front window from the second storey up.
+- dormers (gable/hip/mansard roofs), chimneys, rooftop_units (flat roofs with nothing on top).
+Rules: windows_per_floor x window_width <= 0.85 x mass width; window_sill_height + window_height <=
+floor_height - 0.25; door_height <= ground_floor_height - 0.2.
+
+Views: 'front' is an orthographic, straight-on view of the front. 'three_quarter' is a perspective view
+from the front-right, slightly above. Images are framed to fit the building, so absolute size is not
+visible: infer metres from proportions, assuming storeys of about 3 m.
+"""
+
+MASSING_PLANNER_SYSTEM = CONVENTIONS + """
+You are the MASSING agent. Decide the building's overall form: how many masses, their footprints,
+storey counts, stacking and roof shapes, plus storey heights and the colour palette. Facade and roof
+details are decided later by another agent, so ignore windows, doors and ornaments for now.
+Work from the silhouette: count distinct volumes, compare their heights in storeys, and identify
+each roof type."""
+
+MASSING_CRITIC_SYSTEM = CONVENTIONS + """
+You are the MASSING critic. You see the goal and a render of the current massing with all details
+switched off. When there is a target image you also get a silhouette overlay (red = target only,
+blue = your building only) with measured differences per vertical strip, and window rows detected on
+the target (each mass's storeys = its number of window rows). Use them: find which mass causes each red
+or blue area and fix its size, position, storeys or roof. Fix the form only:
+missing or extra masses, footprint proportions and positions, storey counts, stacking and roof types.
+Change only what you have evidence for. If the massing already matches, set matches_goal to true and
+return the building unchanged."""
+
+DETAIL_PLANNER_SYSTEM = CONVENTIONS + """
+You are the DETAIL agent. The massing is fixed and must not change. For each mass, in order, choose
+the facade (windows per floor and window size, storefront, cornice, floor bands, pilasters), door,
+balconies and roof details (dormers, chimneys, rooftop units). Count windows per storey carefully on
+each visible facade."""
+
+DETAIL_CRITIC_SYSTEM = CONVENTIONS + """
+You are the DETAIL critic. The massing is fixed. When there is a target image you get automatic window
+detection for both the target and your render; make your rows match the target's row by row (windows
+per row, wide shop windows on the ground row, small dormer windows at the top). Then fix the other
+details of each mass: window count and size, storefront, cornice, floor bands, pilasters, door,
+balconies, dormers, chimneys, rooftop units. Name the most visible differences first and change only
+what you have evidence for. If the details already match, set matches_goal to true and return them
+unchanged."""
+
+
+class MassingPlan(BaseModel):
+    rationale: str = Field(description="Brief reasoning: the volumes you see or infer, their storeys and roofs.")
+    building: MassingFields
+
+
+class MassingCritique(BaseModel):
+    assessment: str = Field(description="One or two sentences on how close the massing is to the goal.")
+    issues: list[str] = Field(description="Differences in form, most important first. Empty if it matches.")
+    matches_goal: bool
+    building: MassingFields = Field(description="The revised massing (unchanged if matches_goal).")
+
+
+class DetailPlan(BaseModel):
+    rationale: str = Field(description="Brief reasoning about each mass's facade and roof details.")
+    details: list[MassDetails] = Field(description="Exactly one entry per mass, in mass order.")
+
+
+class DetailCritique(BaseModel):
+    assessment: str = Field(description="One or two sentences on how close the details are to the goal.")
+    issues: list[str] = Field(description="Detail differences, most important first. Empty if it matches.")
+    matches_goal: bool
+    details: list[MassDetails] = Field(description="The revised details, one per mass (unchanged if matches_goal).")
+
+
+def to_json(obj) -> str:
+    return json.dumps(obj, indent=2)
+
+
+def history_summary(history: list[dict], stage: str) -> str:
+    rows = [h for h in history if h["stage"] == stage]
+    if not rows:
+        return "none"
+    out = []
+    for h in rows:
+        score = "n/a" if h.get("score") is None else f"{h['score']:.3f}"
+        out.append(f"iteration {h['iteration']}: score {score}; changed {h.get('changed') or 'initial'}")
+    return "\n".join(out)

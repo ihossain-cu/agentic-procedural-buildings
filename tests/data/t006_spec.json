@@ -1,0 +1,50 @@
+{
+  "ground_floor_height": 4.18,
+  "floor_height": 3.24,
+  "palette": {
+    "wall": "#a9b8c2",
+    "window": "#2e3b4e",
+    "roof": "#34495e",
+    "door": "#5a3825",
+    "trim": "#f5f5f5"
+  },
+  "masses": [
+    {
+      "name": "main",
+      "x": 0.0,
+      "y": 0.0,
+      "width": 31.0,
+      "depth": 15.6,
+      "num_floors": 2,
+      "on_top_of": null,
+      "roof": {
+        "type": "mansard",
+        "height": 3.97,
+        "ridge_axis": "y",
+        "parapet_height": 0.6
+      }
+    }
+  ],
+  "details": [
+    {
+      "facade": {
+        "windows_per_floor": 10,
+        "window_width": 1.06,
+        "window_height": 1.55,
+        "window_sill_height": 0.8,
+        "storefront": true,
+        "cornice": true,
+        "floor_bands": false,
+        "pilasters": false
+      },
+      "has_door": true,
+      "door_width": 2.06,
+      "door_height": 2.54,
+      "has_balconies": false,
+      "balcony_depth": 0.83,
+      "dormers": 3,
+      "chimneys": 0,
+      "rooftop_units": 0
+    }
+  ]
+}

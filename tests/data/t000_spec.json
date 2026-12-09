@@ -1,0 +1,50 @@
+{
+  "ground_floor_height": 4.06,
+  "floor_height": 3.26,
+  "palette": {
+    "wall": "#c0c0c0",
+    "window": "#2e3b4e",
+    "roof": "#555555",
+    "door": "#5a3825",
+    "trim": "#e6e6e6"
+  },
+  "masses": [
+    {
+      "name": "main",
+      "x": 0.0,
+      "y": 0.0,
+      "width": 29.2,
+      "depth": 14.3,
+      "num_floors": 5,
+      "on_top_of": null,
+      "roof": {
+        "type": "flat",
+        "height": 0.0,
+        "ridge_axis": "x",
+        "parapet_height": 0.48
+      }
+    }
+  ],
+  "details": [
+    {
+      "facade": {
+        "windows_per_floor": 9,
+        "window_width": 1.77,
+        "window_height": 1.56,
+        "window_sill_height": 0.8,
+        "storefront": false,
+        "cornice": false,
+        "floor_bands": true,
+        "pilasters": false
+      },
+      "has_door": true,
+      "door_width": 1.94,
+      "door_height": 2.45,
+      "has_balconies": false,
+      "balcony_depth": 1.49,
+      "dormers": 0,
+      "chimneys": 0,
+      "rooftop_units": 0
+    }
+  ]
+}

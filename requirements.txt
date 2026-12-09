@@ -1,0 +1,10 @@
+langgraph>=0.4
+langchain-openai>=0.3.9
+mcp>=2.0,<3
+pydantic>=2.7
+numpy>=1.26
+pillow>=10.0
+scikit-image>=0.22
+scipy>=1.11
+anyio>=4.0
+pytest>=8.0

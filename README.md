@@ -1,0 +1,164 @@
+# Agentic Procedural Buildings
+
+**Vision-LLM agents that reconstruct 3D buildings in Blender from a picture or a sentence.**
+
+Planner and critic agents, orchestrated with **LangGraph**, write and revise a parametric building program. Blender is exposed to them through a **Model Context Protocol (MCP)** server. The agents work coarse to fine: first the massing (volumes, storeys, roofs), then the facade and roof details. Where a vision model is unreliable (counting windows, telling a flat roof from a front-facing gable), the system measures and searches instead of guessing. A human approves before anything is exported.
+
+This is *inverse procedural modelling*: given an image, recover the procedural parameters that produce it.
+
+![Example buildings produced by the generator](docs/gallery.png)
+
+## How it works
+
+![Reconstruction of a podium tower: target, massing iterations with silhouette overlays, final result](docs/reconstruction.png)
+
+```mermaid
+flowchart LR
+    U[Prompt or target image] --> MP[Massing planner]
+    MP --> R[Renderer]
+    R -->|stage 1| MC[Massing critic]
+    MC -->|revise| R
+    MC -->|massing frozen| RS[Roof search]
+    RS --> DP[Detail planner]
+    DP --> FS[Window and feature search]
+    FS --> R
+    R -->|stage 2| DC[Detail critic]
+    DC -->|revise| R
+    DC -->|done| H{Human approval}
+    H -->|yes| E[Export .blend]
+    R & RS & FS & E -.->|MCP tools| S[(MCP server)] --> B[Blender, headless]
+```
+
+1. **Massing stage.** A planner proposes the building's volumes (wings, podium and tower, setback tiers), storeys and roofs. A critic compares renders with the target, using a silhouette overlay and measured differences, and revises until the silhouette matches.
+2. **Roof search.** Every roof type, ridge direction and height is rendered and scored against the target. The best is kept.
+3. **Detail stage.** A planner chooses the facade and roof details. A search then settles the window count and each on/off feature by rendering the alternatives. A critic makes the remaining corrections.
+4. **Approval.** The run pauses (LangGraph `interrupt`) before the only state-changing tool, the export.
+
+### What the generator can build
+
+- Up to 6 rectangular masses: L, T and U plans, podium + tower, stepped setbacks
+- Flat (with parapet), gable (either orientation), hip and mansard roofs
+- Window grids, storefronts, cornices, floor bands, pilasters, doors, balconies
+- Dormers, chimneys, rooftop mechanical units
+
+## Results
+
+Benchmark: 24 synthetic buildings with known parameters, balanced over six layout types. Model: `gpt-5.6-luna`; 4 massing and 2 detail iterations.
+
+| Metric | Result |
+|---|---|
+| Runs completed | 22 of 24 (2 stopped when the LLM failed to produce a valid spec after 3 repairs) |
+| Silhouette IoU, massing planner alone → final | 0.81 → 0.92 |
+| Number of masses correct | 91% |
+| Tallest storey count exact | 91% |
+| Stacking (tower / setback) correct | 91% |
+| Overall aspect-ratio error | 1.8% |
+| Roof types correct (all masses) | 59% |
+| Main-mass windows per floor exact | 59% |
+| Detail feature accuracy (8 features) | 0.80 |
+| Time per building | ~80 s |
+
+By layout, single blocks, podium towers and setbacks are reconstructed most reliably (IoU 0.94–0.96). U plans are hardest: two identical wings leave no trace in the front outline, so one is sometimes lost.
+
+### What changed between versions
+
+Each version was evaluated on the same six-building validation set, and the next change came from reading the failure logs.
+
+| Version | Change | Effect |
+|---|---|---|
+| 1 | Planner + critic, two stages | Massing IoU 0.82; storey count exact 50%; aspect error 0.12 |
+| 2 | Measurement tools: window detector (storeys, windows per floor), silhouette overlay, stopping guards | Storey count 50% → 100%; aspect error 0.12 → 0.02; IoU gained by the critic 0.03 → 0.15 |
+| 3 | Render-and-test search for roofs and on/off features; window spacing reveals hidden wings | Mass count 67% → 83% |
+| 4 | Roof type × height searched jointly; window-count search; shorter detail critic | Massing IoU 0.92; time per building down from 92 s to 84 s |
+
+The clearest lesson: the vision critics were good at saying something was wrong, but poor at saying what or by how much. Giving them measurements (where the silhouette differs, how many windows each row has) and replacing guesses with render-and-test search did more than any prompt change. The detail critic consistently added less than 0.01 to the image score, so it was cut back.
+
+## Quick start
+
+Requires Python 3.10+, Blender 4.x and an OpenAI API key for a vision-capable model.
+
+```bash
+git clone <this repo> && cd agentic-procedural-buildings
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # add OPENAI_API_KEY and PBA_MODEL; set BLENDER_PATH if blender is not on PATH
+
+pytest -q                   # 47 tests; no Blender or API key needed
+python -m pba.smoke         # renders four example buildings into workspace/runs/
+```
+
+Build from a description:
+
+```bash
+python -m pba.cli --prompt "a U-shaped civic building with a mansard roof, dormers and a cornice"
+```
+
+Reconstruct a target image:
+
+```bash
+python -m eval.make_targets --n 24 --seed 0          # synthetic benchmark with ground truth
+python -m pba.cli --target-front eval/targets/t004_front.png \
+                  --target-three-quarter eval/targets/t004_three_quarter.png
+```
+
+Run the benchmark:
+
+```bash
+python -m eval.run_eval --out eval/results           # add --limit 6 for a quick check, --no-search to ablate
+```
+
+`eval/results/summary.md` holds the metrics overall and per layout; `eval/results/sessions/` keeps a full log of every run (specs, renders, overlays, measurements, critic notes).
+
+### Use the MCP server from any MCP client
+
+```json
+{
+  "mcpServers": {
+    "procedural-buildings": {
+      "command": "/path/to/agentic-procedural-buildings/.venv/bin/python",
+      "args": ["-m", "pba.mcp_server"],
+      "cwd": "/path/to/agentic-procedural-buildings",
+      "env": {"PBA_WORKSPACE": "/path/to/agentic-procedural-buildings/workspace"}
+    }
+  }
+}
+```
+
+| Tool | Kind | Purpose |
+|---|---|---|
+| `get_building_schema` | read-only | JSON schema of a building spec |
+| `validate_building` | read-only | Check a spec; errors are written for an LLM to fix |
+| `render_building` | sandboxed | Build and render in Blender (optionally massing only) |
+| `compare_to_target` | read-only | Silhouette IoU, SSIM, combined score |
+| `diagnose_difference` | sandboxed | Overlay image and where the silhouettes differ |
+| `count_windows` | read-only | Window rows, columns and spacing in a front view |
+| `score_variants` | sandboxed | Render and score up to 40 candidates in one Blender process |
+| `export_blend` | destructive | Save a `.blend` (the agent asks a human first) |
+
+## Project layout
+
+```
+pba/spec.py            building specification (Pydantic), validation, sampler, evaluation report
+pba/mcp_server.py      MCP server exposing Blender
+pba/measure.py         window detection, silhouette diagnosis, detail error
+pba/metrics.py         IoU + SSIM
+pba/blender_runner.py  headless Blender runner (single and batch)
+pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
+blender/               geometry and rendering script (runs inside Blender)
+eval/                  benchmark generation and evaluation
+tests/                 unit tests with a fake renderer, a scripted LLM and real Blender fixtures
+```
+
+## Design notes
+
+- **MCP as the boundary.** The agents never import Blender code. The same tools serve LangGraph, a desktop assistant or an IDE agent, and a Blender crash cannot take down the agent.
+- **Guardrails.** Two-level validation (field ranges, then structural rules such as "a tower must stand inside a flat-roofed mass") with errors fed back for self-repair. File access is confined to a workspace, export names are sanitised, and a human approves the only destructive tool.
+- **Best so far, not last.** Each stage keeps its best-scoring iteration, so a bad edit cannot make the result worse.
+- **Scale-free evaluation.** Renders are framed to fit the building, so absolute size cannot be recovered from one image. Metrics compare counts, types and proportions.
+
+## Limitations and next steps
+
+- U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics.
+- Runs stop if the LLM cannot produce a valid spec after 3 repairs; falling back to the last valid spec would make every run complete.
+- Synthetic targets only. Real facade photos would need segmentation for the silhouette.
+- Planned: critics as separate services speaking the Agent2Agent (A2A) protocol; tracing (LangSmith or Langfuse); emitting Blender Geometry Nodes graphs; Docker image.

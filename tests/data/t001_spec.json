@@ -1,0 +1,85 @@
+{
+  "ground_floor_height": 3.66,
+  "floor_height": 3.73,
+  "palette": {
+    "wall": "#d9cbb0",
+    "window": "#2e3b4e",
+    "roof": "#6b4f3a",
+    "door": "#5a3825",
+    "trim": "#f2efe6"
+  },
+  "masses": [
+    {
+      "name": "main",
+      "x": 0.0,
+      "y": 0.0,
+      "width": 19.6,
+      "depth": 14.1,
+      "num_floors": 4,
+      "on_top_of": null,
+      "roof": {
+        "type": "hip",
+        "height": 3.68,
+        "ridge_axis": "y",
+        "parapet_height": 0.6
+      }
+    },
+    {
+      "name": "right wing",
+      "x": 6.2,
+      "y": -7.07,
+      "width": 7.2,
+      "depth": 14.1,
+      "num_floors": 4,
+      "on_top_of": null,
+      "roof": {
+        "type": "mansard",
+        "height": 2.76,
+        "ridge_axis": "y",
+        "parapet_height": 0.6
+      }
+    }
+  ],
+  "details": [
+    {
+      "facade": {
+        "windows_per_floor": 11,
+        "window_width": 0.98,
+        "window_height": 2.02,
+        "window_sill_height": 0.8,
+        "storefront": false,
+        "cornice": false,
+        "floor_bands": false,
+        "pilasters": false
+      },
+      "has_door": false,
+      "door_width": 1.6,
+      "door_height": 2.93,
+      "has_balconies": false,
+      "balcony_depth": 0.84,
+      "dormers": 0,
+      "chimneys": 1,
+      "rooftop_units": 0
+    },
+    {
+      "facade": {
+        "windows_per_floor": 2,
+        "window_width": 1.62,
+        "window_height": 1.13,
+        "window_sill_height": 0.8,
+        "storefront": false,
+        "cornice": false,
+        "floor_bands": false,
+        "pilasters": false
+      },
+      "has_door": true,
+      "door_width": 1.56,
+      "door_height": 2.49,
+      "has_balconies": true,
+      "balcony_depth": 1.03,
+      "dormers": 0,
+      "chimneys": 2,
+      "rooftop_units": 0
+    }
+  ]
+}
