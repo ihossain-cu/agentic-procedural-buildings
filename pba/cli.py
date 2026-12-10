@@ -57,7 +57,8 @@ async def main_async(args: argparse.Namespace) -> None:
     workspace = Path(args.workspace)
     settings = AgentSettings(max_massing_iterations=args.massing_iterations,
                              max_detail_iterations=args.detail_iterations, score_threshold=args.threshold,
-                             roof_search=not args.no_search, feature_search=not args.no_search)
+                             roof_search=not args.no_search, feature_search=not args.no_search,
+                             fallback_to_last_valid=not args.no_fallback)
     llm = OpenAIStructuredLLM()
     session = uuid.uuid4().hex[:8]
     read_roots = sorted({str(Path(p).parent) for p in targets.values()})
@@ -85,7 +86,8 @@ async def main_async(args: argparse.Namespace) -> None:
     for n in result.get("notes", []):
         if n.startswith(("roof search", "window search", "feature search")):
             print(n)
-    print(f"Self-repairs: {result.get('repairs', 0)}   critic overrules: {result.get('overrules', 0)}   "
+    print(f"Self-repairs: {result.get('repairs', 0)}   fallbacks to last valid spec: {result.get('fallbacks', 0)}   "
+          f"critic overrules: {result.get('overrules', 0)}   "
           f"search: {result.get('search_changes', 0)} changes from {result.get('search_renders', 0)} renders   "
           f"time: {elapsed:.0f}s")
     print(f"Best renders: {result['best']['renders']}")
@@ -107,6 +109,8 @@ def main() -> None:
     p.add_argument("--massing-iterations", type=int, default=4)
     p.add_argument("--detail-iterations", type=int, default=2)
     p.add_argument("--no-search", action="store_true", help="skip the render-and-test roof and feature search")
+    p.add_argument("--no-fallback", action="store_true",
+                   help="fail the run instead of keeping the last valid spec when the LLM gives no valid spec")
     p.add_argument("--threshold", type=float, default=0.92)
     p.add_argument("--workspace", default="workspace")
     p.add_argument("--export-name")

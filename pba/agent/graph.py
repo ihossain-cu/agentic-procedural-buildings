@@ -41,6 +41,7 @@ class BuildState(TypedDict, total=False):
     best_massing: dict
     best: dict
     repairs: int
+    fallbacks: int
     overrules: int
     search_renders: int
     search_changes: int

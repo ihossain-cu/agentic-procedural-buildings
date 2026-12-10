@@ -22,6 +22,10 @@ Measurement tools (MCP), used so the agents do not have to judge by eye:
   diagnose_difference  overlay image + where the silhouettes differ, for every critic turn
 Stopping guards: with a target image, a critic cannot end the massing stage while IoU is below
 massing_accept_iou, nor the detail stage while the detected window layout differs from the target's.
+Fallback: if an LLM call after the massing planner still gives no valid spec after max_repairs
+repairs, the node keeps the last valid spec (the critic's stage ends there; the detail planner falls
+back to the fixed massing with blank details, which feature_search can still improve) instead of
+failing the run. The massing planner has no earlier spec, so it still raises SpecRepairError.
 """
 
 from __future__ import annotations
@@ -56,7 +60,9 @@ from .tools import McpTools
 
 
 class SpecRepairError(RuntimeError):
-    pass
+    def __init__(self, message: str, repairs: int = 0):
+        super().__init__(message)
+        self.repairs = repairs  # repair attempts spent before giving up
 
 
 @dataclass
@@ -71,6 +77,7 @@ class AgentSettings:
     feature_search: bool = True
     feature_min_gain: float = 0.01   # relative detail_error reduction needed to accept a toggle
     max_repairs: int = 3
+    fallback_to_last_valid: bool = True  # keep the last valid spec instead of failing the run
     resolution: int = 512
 
 
@@ -129,23 +136,35 @@ async def structured_with_repair(
             "role": "user",
             "content": f"That answer is invalid: {last_error}\nReturn a corrected answer that satisfies every rule.",
         }]
-    raise SpecRepairError(f"no valid spec after {max_repairs} repairs: {last_error}")
+    raise SpecRepairError(f"no valid spec after {max_repairs} repairs: {last_error}", max_repairs)
 
 
 async def critique_with_guard(
-    llm, messages, schema, to_spec, max_repairs, unchanged: Callable[[Any, dict], bool], objection: str | None
+    llm, messages, schema, to_spec, max_repairs, unchanged: Callable[[Any, dict], bool], objection: str | None,
+    fallback: bool = False,
 ):
     """Run a critic. If it wants to stop but an objective check says a difference remains,
-    tell it so once and ask again. Returns (parsed, spec, repairs, overruled)."""
+    tell it so once and ask again. Returns (parsed, spec, repairs, overruled, fell_back).
+    With fallback, a retry that gives no valid spec keeps the critic's first (valid) answer."""
     parsed, spec, repairs = await structured_with_repair(llm, messages, schema, to_spec, max_repairs)
     if objection and unchanged(parsed, spec):
         retry = messages + [
             {"role": "assistant", "content": parsed.model_dump_json()},
             {"role": "user", "content": f"{objection} Find the difference and return a changed answer."},
         ]
-        parsed, spec, more = await structured_with_repair(llm, retry, schema, to_spec, max_repairs)
-        return parsed, spec, repairs + more, True
-    return parsed, spec, repairs, False
+        try:
+            parsed, spec, more = await structured_with_repair(llm, retry, schema, to_spec, max_repairs)
+        except SpecRepairError as exc:
+            if not fallback:
+                raise
+            return parsed, spec, repairs + exc.repairs, True, True
+        return parsed, spec, repairs + more, True, False
+    return parsed, spec, repairs, False, False
+
+
+def _fallback_update(state: dict, exc: SpecRepairError, who: str, kept: str) -> dict:
+    return {"repairs": state.get("repairs", 0) + exc.repairs, "fallbacks": state.get("fallbacks", 0) + 1,
+            "notes": [f"{who}: {exc}; kept {kept}"]}
 
 
 def _goal_blocks(state: dict) -> list[dict]:
@@ -273,15 +292,28 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
             if last["score"] is not None and last["score"] < settings.massing_accept_iou:
                 objection = (f"The silhouette IoU is only {last['score']:.3f} (below {settings.massing_accept_iou}), "
                              "so the massing does not match yet: the red and blue areas in the overlay show where.")
-            parsed, spec, repairs, overruled = await critique_with_guard(
-                llm, messages, MassingCritique, lambda p: with_blank_details(p.building.model_dump(mode="json")),
-                settings.max_repairs, lambda p, s: p.matches_goal or s == last["spec"], objection)
-            update = {"repairs": state.get("repairs", 0) + repairs, "overrules": state.get("overrules", 0) + overruled,
-                      "notes": [f"massing critic {it}: {parsed.assessment} Issues: {parsed.issues}"]}
-            if parsed.matches_goal or spec == last["spec"]:
-                stop = "critic judged the massing a match"
+            try:
+                parsed, spec, repairs, overruled, fell_back = await critique_with_guard(
+                    llm, messages, MassingCritique, lambda p: with_blank_details(p.building.model_dump(mode="json")),
+                    settings.max_repairs, lambda p, s: p.matches_goal or s == last["spec"], objection,
+                    settings.fallback_to_last_valid)
+            except SpecRepairError as exc:
+                if not settings.fallback_to_last_valid:
+                    raise
+                update = _fallback_update(state, exc, f"massing critic {it}", "the best valid massing so far")
+                stop = "no valid spec from the massing critic; kept the best valid massing"
             else:
-                return {**update, "spec": spec, "iteration": it + 1}
+                notes = [f"massing critic {it}: {parsed.assessment} Issues: {parsed.issues}"]
+                if fell_back:
+                    notes.append(f"massing critic {it}: no valid spec after being sent back; kept its first answer")
+                update = {"repairs": state.get("repairs", 0) + repairs,
+                          "overrules": state.get("overrules", 0) + overruled, "notes": notes}
+                if fell_back:
+                    update["fallbacks"] = state.get("fallbacks", 0) + 1
+                if parsed.matches_goal or spec == last["spec"]:
+                    stop = "critic judged the massing a match"
+                else:
+                    return {**update, "spec": spec, "iteration": it + 1}
         # stage 1 done: freeze the best massing and hand over to the detail stage
         return {**update, "stage": "details", "massing_stop_reason": stop,
                 "spec": state["best_massing"]["spec"], "iteration": 0}
@@ -296,9 +328,16 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
             "rows flagged as dormers mean dormers on that mass's roof.\n"
             f"Return exactly {len(layout['masses'])} detail entries, one per mass in this order.")})
         messages = [{"role": "system", "content": DETAIL_PLANNER_SYSTEM}, {"role": "user", "content": content}]
-        parsed, spec, repairs = await structured_with_repair(
-            llm, messages, DetailPlan,
-            lambda p: {**layout, "details": [d.model_dump(mode="json") for d in p.details]}, settings.max_repairs)
+        try:
+            parsed, spec, repairs = await structured_with_repair(
+                llm, messages, DetailPlan,
+                lambda p: {**layout, "details": [d.model_dump(mode="json") for d in p.details]}, settings.max_repairs)
+        except SpecRepairError as exc:
+            if not settings.fallback_to_last_valid:
+                raise
+            # the frozen massing with blank details was validated in stage 1; feature_search can still add details
+            return {**_fallback_update(state, exc, "detail planner", "the fixed massing with blank details"),
+                    "spec": state["best_massing"]["spec"], "iteration": 0}
         return {"spec": spec, "iteration": 0, "repairs": state.get("repairs", 0) + repairs,
                 "notes": [f"detail planner: {parsed.rationale}"]}
 
@@ -328,12 +367,21 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
             objection = ("The detected window layouts of the target and your render differ "
                          f"(windows per row, bottom to top: target {tw['signature']}, render {rw['signature']}), "
                          "so the details do not match yet.")
-        parsed, spec, repairs, overruled = await critique_with_guard(
-            llm, messages, DetailCritique,
-            lambda p: {**layout, "details": [d.model_dump(mode="json") for d in p.details]}, settings.max_repairs,
-            lambda p, s: p.matches_goal or s == last["spec"], objection)
+        try:
+            parsed, spec, repairs, overruled, fell_back = await critique_with_guard(
+                llm, messages, DetailCritique,
+                lambda p: {**layout, "details": [d.model_dump(mode="json") for d in p.details]}, settings.max_repairs,
+                lambda p, s: p.matches_goal or s == last["spec"], objection, settings.fallback_to_last_valid)
+        except SpecRepairError as exc:
+            if not settings.fallback_to_last_valid:
+                raise
+            return {**_fallback_update(state, exc, f"detail critic {it}", "the best valid model so far"),
+                    "done": True, "stop_reason": "no valid spec from the detail critic; kept the best valid model"}
         update = {"repairs": state.get("repairs", 0) + repairs, "overrules": state.get("overrules", 0) + overruled,
                   "notes": [f"detail critic {it}: {parsed.assessment} Issues: {parsed.issues}"]}
+        if fell_back:
+            update["fallbacks"] = state.get("fallbacks", 0) + 1
+            update["notes"].append(f"detail critic {it}: no valid spec after being sent back; kept its first answer")
         if parsed.matches_goal or spec == last["spec"]:
             return {**update, "done": True, "stop_reason": "critic judged the details a match"}
         return {**update, "spec": spec, "iteration": it + 1}
