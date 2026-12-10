@@ -40,16 +40,28 @@ def _set_roof(i: int, roof: dict) -> Mutation:
     return f
 
 
-def roof_type_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
-    """Every roof type x ridge direction x three heights, searched jointly.
+ROOF_HEIGHT_FRACTIONS = (0.1, 0.15, 0.2, 0.25, 0.3, 0.37, 0.45, 0.55)  # x the smaller footprint side
 
-    Type and height must be searched together: a mansard tried at a wrong (low) height loses to a
-    low hip roof, and the height refinement afterwards would then only ever adjust the hip."""
+
+def roof_key(roof: dict) -> str:
+    """The roof's shape class: its type, plus the ridge direction for gables."""
+    return f"gable-{roof['ridge_axis']}" if roof["type"] == "gable" else roof["type"]
+
+
+def roof_type_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
+    """Every roof type x ridge direction x a ladder of heights, searched jointly.
+
+    Type and height must be searched together, and each type needs a fine enough height ladder:
+    a mansard tried only at a wrong height loses to a hip at the right one. The ladder is a fixed
+    fraction of the smaller footprint side (the usual roof proportions), plus the current height."""
     m = spec["masses"][i]
     w, d, cur = m["width"], m["depth"], m["roof"]
-    ref = max(cur["height"] if cur["type"] != "flat" else 0.0, 0.3 * min(w, d), 1.5)
-    heights = sorted({round(min(ref * f, 10.0), 2) for f in (0.6, 1.0, 1.5)})
-    mansard_max = round(0.6 * min(w, d) - 0.05, 2)
+    s = min(w, d)
+    ladder = {round(min(max(f * s, 0.5), 10.0), 2) for f in ROOF_HEIGHT_FRACTIONS}
+    if cur["type"] != "flat":
+        ladder.add(round(cur["height"], 2))
+    heights = sorted(ladder)
+    mansard_max = round(0.6 * s - 0.05, 2)
     options = [("flat", {"type": "flat", "height": 0.0,
                          "parapet_height": cur["parapet_height"] if cur["type"] == "flat" else 0.6})]
     for h in heights:
@@ -72,13 +84,75 @@ def roof_type_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
     return out
 
 
+# Chimneys and rooftop units stick out of the roof outline in the target, but the massing render has
+# no details. Scored bare, a flat roof with rooftop units loses to a low pitched roof that covers
+# them, and a mansard with chimneys loses to a taller gable. So every roof shape is also scored with
+# these attachments, and the shape that matches best with its best attachments wins.
+ATTACHMENTS_FLAT = [{"rooftop_units": u, "chimneys": c} for u in range(4) for c in range(3) if u or c]
+ATTACHMENTS_PITCHED = [{"rooftop_units": 0, "chimneys": c} for c in (1, 2)]
+
+
+def roof_attachment_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
+    """The spec with chimneys and/or rooftop units on mass i (everything else unchanged)."""
+    m = spec["masses"][i]
+    flat = m["roof"]["type"] == "flat" and not any(o.get("on_top_of") == i for o in spec["masses"])
+    out = []
+    for att in ATTACHMENTS_FLAT if flat else ATTACHMENTS_PITCHED:
+        cand = _apply(spec, [lambda s, att=att: s["details"][i].update(att)])
+        if cand is not None:
+            label = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in att.items() if v)
+            out.append((f"with {label}", cand))
+    return out
+
+
+def strip_attachments(spec: dict) -> dict:
+    """Remove the chimneys and rooftop units the roof search added (the massing has no details)."""
+    out = copy.deepcopy(spec)
+    for d in out["details"]:
+        d["chimneys"], d["rooftop_units"] = 0, 0
+    return out
+
+
+def mirrored_wing_candidates(spec: dict) -> list[tuple[str, dict]]:
+    """For each off-centre ground wing with nothing at its mirror position across the main body,
+    the spec with a mirrored copy added (same size, storeys and roof).
+
+    Two identical wings of a U plan stand in front of the main body at both ends. Seen from the
+    front they add nothing to the outline, so the planner sometimes models only one of them; the
+    three-quarter view and the colours show whether the second one is there."""
+    ms = spec["masses"]
+    if len(ms) >= 6:
+        return []
+    main = ms[0]
+    out = []
+    for i, m in enumerate(ms[1:], start=1):
+        if m.get("on_top_of") is not None or abs(m["x"] - main["x"]) < 0.25 * m["width"]:
+            continue
+        mx = round(2 * main["x"] - m["x"], 2)
+        taken = any(o.get("on_top_of") is None and abs(o["x"] - mx) < 0.5 * m["width"]
+                    and abs(o["y"] - m["y"]) < 0.5 * m["depth"] for o in ms)
+        if taken:
+            continue
+        side = "left" if mx < main["x"] else "right"
+        name = f"{side} wing" if f"{side} wing" not in {o["name"] for o in ms} else f"{side} wing 2"
+        wing = {**copy.deepcopy(m), "name": name, "x": mx}
+
+        def add(s, wing=wing, i=i):
+            s["masses"].append(wing)
+            s["details"].append(copy.deepcopy(s["details"][i]))
+        cand = _apply(spec, [add])
+        if cand is not None:
+            out.append((f"add {name} mirroring mass {i} ({m['name']}) at x {mx}", cand))
+    return out
+
+
 def roof_height_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
     m = spec["masses"][i]
     cur = m["roof"]
     if cur["type"] == "flat":
         return []
     out = []
-    for f in (0.8, 1.25):  # fine refinement after the joint type x height search
+    for f in (0.8, 0.9, 1.1, 1.25):  # fine refinement after the joint type x height search
         h = round(cur["height"] * f, 2)
         cand = _apply(spec, [_set_roof(i, {"height": h})])
         if cand is not None:

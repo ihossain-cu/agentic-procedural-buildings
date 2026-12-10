@@ -120,3 +120,38 @@ def test_joint_roof_candidates_include_mansard_at_realistic_heights():
     mansards = [l for l in labels if "mansard" in l]
     assert len(mansards) >= 2 and any(float(l.rsplit(" ", 1)[-1]) >= 3.0 for l in mansards)
     assert any("gable end facing front" in l for l in labels) and any("flat" in l for l in labels)
+
+
+def test_roof_ladder_covers_each_shape_at_several_heights():
+    from pba.agent.search import roof_key, roof_type_candidates
+    spec = BuildingSpec.model_validate(tower_spec()).model_dump(mode="json")
+    shapes = {}
+    for _, c in roof_type_candidates(spec, 1):
+        shapes.setdefault(roof_key(c["masses"][1]["roof"]), set()).add(c["masses"][1]["roof"]["height"])
+    assert set(shapes) == {"gable-x", "gable-y", "hip", "mansard"}   # the current (flat) roof is not repeated
+    assert all(len(h) >= 6 for k, h in shapes.items() if k not in ("flat", "mansard"))
+
+
+def test_roof_attachment_candidates_respect_the_rules():
+    from pba.agent.search import roof_attachment_candidates, strip_attachments
+    spec = BuildingSpec.model_validate(tower_spec()).model_dump(mode="json")
+    # the podium carries the tower: chimneys only, no rooftop units
+    assert all(c["details"][0]["rooftop_units"] == 0 for _, c in roof_attachment_candidates(spec, 0))
+    flat = roof_attachment_candidates(spec, 1)
+    assert {(c["details"][1]["rooftop_units"], c["details"][1]["chimneys"]) for _, c in flat} >= {(1, 0), (3, 2), (0, 1)}
+    assert all(strip_attachments(c)["details"][1]["rooftop_units"] == 0 for _, c in flat)
+    spec["masses"][1]["roof"] = {"type": "hip", "height": 3.0}
+    spec = BuildingSpec.model_validate(spec).model_dump(mode="json")
+    assert [c["details"][1]["chimneys"] for _, c in roof_attachment_candidates(spec, 1)] == [1, 2]
+
+
+def test_mirrored_wing_only_for_a_lone_off_centre_wing():
+    from pba.agent.search import mirrored_wing_candidates
+    main = {"name": "main", "width": 30, "depth": 12, "num_floors": 3}
+    wing = {"name": "right wing", "x": 11, "y": -6, "width": 8, "depth": 12, "num_floors": 3}
+    data = lambda masses: BuildingSpec.model_validate(
+        {"masses": masses, "details": [{"facade": {"windows_per_floor": 0}}] * len(masses)}).model_dump(mode="json")
+    (label, cand), = mirrored_wing_candidates(data([main, wing]))
+    assert cand["masses"][2]["x"] == -11 and cand["masses"][2]["name"] == "left wing" and "mirroring mass 1" in label
+    assert mirrored_wing_candidates(data([main, wing, {**wing, "name": "left wing", "x": -11}])) == []
+    assert mirrored_wing_candidates(data([main, {**wing, "name": "centre wing", "x": 0}])) == []   # T plan

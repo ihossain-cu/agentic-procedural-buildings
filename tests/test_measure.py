@@ -66,3 +66,51 @@ def test_signature_distance():
     assert signature_distance([[4, 4], [9]], [[4, 4], [9]]) == 0
     assert signature_distance([[8], [9]], [[4, 4], [9]]) == 1          # same total, door split missing
     assert signature_distance([[9], [9]], [[9], [9], [9]]) == 5 + 9      # a whole storey missing
+
+
+def _row_layout(*rows):
+    """A window layout as window_layout returns it, from lists of window centres (x in 0-1)."""
+    out = []
+    for z, xs in enumerate(rows):
+        pitches = [b - a for a, b in zip(xs, xs[1:])]
+        spacing = sorted(pitches)[len(pitches) // 2] if pitches else None
+        out.append({"z": z / len(rows), "count": len(xs), "centers": list(xs),
+                    "segments": [{"count": len(xs), "x": [0, 1], "spacing": spacing}]})
+    return {"rows": out}
+
+
+def test_layout_distance_zero_for_identical_layouts_on_real_render():
+    from pba.measure import layout_distance
+    lay = window_layout(DATA / "t001_front.png")
+    assert all(len(r["centers"]) == r["count"] for r in lay["rows"])
+    assert layout_distance(lay, lay) == 0
+
+
+def test_layout_distance_sees_spacing_when_counts_agree():
+    """A wing hides part of the main facade: 10 and 11 windows both leave 7 visible, so the counts
+    agree, but the window positions do not."""
+    from pba.measure import layout_distance, signature_distance
+    visible = lambda n: [(j + 0.5) / n for j in range(n)][:7]
+    target, wrong = _row_layout(visible(11), visible(11)), _row_layout(visible(10), visible(10))
+    sig = lambda lay: [[r["count"]] for r in lay["rows"]]
+    assert signature_distance(sig(wrong), sig(target)) == 0
+    assert layout_distance(wrong, target) > 1.0
+    assert layout_distance(target, target) == 0
+
+
+def test_layout_distance_counts_missing_windows_and_rows():
+    from pba.measure import layout_distance
+    target = _row_layout([0.1, 0.3, 0.5, 0.7, 0.9], [0.1, 0.3, 0.5, 0.7, 0.9])
+    one_missing = _row_layout([0.1, 0.3, 0.5, 0.7], [0.1, 0.3, 0.5, 0.7, 0.9])
+    row_missing = _row_layout([0.1, 0.3, 0.5, 0.7, 0.9])
+    assert layout_distance(one_missing, target) == pytest.approx(1.0)   # the others still line up
+    assert layout_distance(row_missing, target) == 5 + 5
+    shifted = _row_layout([0.11, 0.31, 0.51, 0.71, 0.91], [0.1, 0.3, 0.5, 0.7, 0.9])
+    assert 0 < layout_distance(shifted, target) < layout_distance(one_missing, target)
+
+
+def test_layout_distance_falls_back_to_counts_without_centres():
+    from pba.measure import layout_distance
+    old = {"rows": [{"count": 4, "segments": []}, {"count": 4, "segments": []}]}
+    new = {"rows": [{"count": 5, "segments": []}, {"count": 4, "segments": []}]}
+    assert layout_distance(old, new) == 1

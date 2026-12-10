@@ -12,9 +12,13 @@ Hierarchical, coarse-to-fine:
   Then                approval (human-in-the-loop) -> exporter
 
 Render-and-test search (no LLM) settles discrete choices the vision agents guess badly:
-  roof_search      after stage 1: every roof type / ridge direction / height for each visible roof,
-                   scored by silhouette IoU; the best is kept
-  feature_search   after the detail planner: each on/off detail (balconies, cornice, bands, pilasters,
+  roof_search      after stage 1: first a mirrored copy of a lone off-centre wing (a U plan's second wing
+                   is invisible in the front outline); then, for each visible roof, every roof type /
+                   ridge direction at a ladder of heights, each also tried with chimneys and rooftop
+                   units (the target shows them), scored by silhouette IoU minus a colour term (a wing's
+                   roof inside the main body's outline changes colours, not the silhouette); two sweeps
+  feature_search   after the detail planner: window counts for every mass (two sweeps), scored by the
+                   detected window rows including window POSITIONS; then each on/off detail (balconies, cornice, bands, pilasters,
                    storefront, dormers, chimneys, rooftop units) toggled per mass, scored by detail_error
 
 Measurement tools (MCP), used so the agents do not have to judge by eye:
@@ -51,8 +55,12 @@ from .prompts import (
 from .search import (
     combine,
     feature_candidates,
+    mirrored_wing_candidates,
+    roof_attachment_candidates,
     roof_height_candidates,
+    roof_key,
     roof_type_candidates,
+    strip_attachments,
     visible_roof_masses,
     window_count_candidates,
 )
@@ -76,6 +84,12 @@ class AgentSettings:
     roof_search: bool = True
     feature_search: bool = True
     feature_min_gain: float = 0.01   # relative detail_error reduction needed to accept a toggle
+    window_sweeps: int = 2           # passes of the window-count search over all masses
+    roof_sweeps: int = 2             # passes of the roof search over all visible roofs
+    roof_attachments: bool = True    # score roof shapes with chimneys / rooftop units as well
+    wing_search: bool = True         # before the roof search: try mirroring a lone off-centre wing
+    wing_min_gain: float = 0.01      # score gain needed to add a mirrored wing
+    roof_colour_weight: float = 4.0  # roof search score = IoU - weight x detail_error (0 = IoU only)
     max_repairs: int = 3
     fallback_to_last_valid: bool = True  # keep the last valid spec instead of failing the run
     resolution: int = 512
@@ -102,6 +116,15 @@ def diff_specs(old: dict | None, new: dict) -> str:
     a, b = _flatten(old), _flatten(new)
     changed = [f"{k}: {a.get(k)} -> {b.get(k)}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
     return ", ".join(changed) if changed else "nothing"
+
+
+def _without_attachments(spec: dict, i: int) -> dict:
+    d = spec["details"][i]
+    if not (d["chimneys"] or d["rooftop_units"]):
+        return spec
+    out = {**spec, "details": list(spec["details"])}
+    out["details"][i] = {**d, "chimneys": 0, "rooftop_units": 0}
+    return out
 
 
 def layout_of(spec: dict) -> dict:
@@ -386,36 +409,109 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
             return {**update, "done": True, "stop_reason": "critic judged the details a match"}
         return {**update, "spec": spec, "iteration": it + 1}
 
+    async def _score_all(specs: list[dict], targets: dict, **kw) -> list[dict]:
+        """score_variants in chunks of at most 40 specs."""
+        results = []
+        for k in range(0, len(specs), 40):
+            out = await tools.call("score_variants", {"specs": specs[k:k + 40], "target_images": targets, **kw})
+            if not out.get("ok"):
+                raise RuntimeError(f"score_variants failed: {out.get('errors')}")
+            results += out["results"]
+        return results
+
     async def roof_search(state: dict) -> dict:
         targets = state.get("target_images") or {}
         best = state["best_massing"]
         if not settings.roof_search or not targets or best.get("score") is None:
             return {}
-        spec, cur, renders = best["spec"], best["score"], best["renders"]
-        notes, tried, changes = [], 0, 0
-        for i in visible_roof_masses(spec):
-            for gen in (roof_type_candidates, roof_height_candidates):
-                cands = gen(spec, i)
-                if not cands:
-                    continue
-                out = await tools.call("score_variants", {"specs": [c for _, c in cands],
-                                                          "target_images": targets, "massing_only": True})
-                if not out.get("ok"):
-                    raise RuntimeError(f"score_variants failed: {out.get('errors')}")
+        # Score = silhouette IoU - roof_colour_weight x detail_error. IoU alone cannot see a roof that
+        # lies inside another mass's outline (a wing's roof in front of a taller main body); the colour
+        # term sees roof-coloured against wall-coloured pixels there. Both are averaged over the views.
+        def rs(r: dict) -> float:
+            return r["iou"] - settings.roof_colour_weight * r["detail_error"]
+
+        # The massing spec has blank details, so rendering it with massing_only=False only adds the
+        # chimneys and rooftop units the search puts on while scoring; they are removed at the end.
+        start = best["spec"]
+        work, notes, tried, changes = start, [], 0, 0
+        # 0) a U plan's second wing, which the front outline does not show
+        if settings.wing_search and "three_quarter" in targets:   # the front view cannot show it
+            wc = mirrored_wing_candidates(work)
+            if wc:
+                res = await _score_all([work] + [c for _, c in wc], targets)
+                tried += len(wc) + 1
+                if res[0].get("ok"):
+                    here = rs(res[0])
+                    scored = [(rs(r), label, c) for (label, c), r in zip(wc, res[1:]) if r.get("ok")]
+                    if scored:
+                        sc, label, c = max(scored, key=lambda t: t[0])
+                        if sc > here + settings.wing_min_gain:
+                            notes.append(f"wing search: {label} (roof score {here:.3f} -> {sc:.3f})")
+                            work, changes = c, changes + 1
+        for _sweep in range(settings.roof_sweeps):
+            changed = False
+            for i in visible_roof_masses(work):
+                # 1) every shape at a ladder of heights, without attachments
+                bare = _without_attachments(work, i)
+                cands = [("current roof", bare)] + roof_type_candidates(bare, i)
+                res = await _score_all([c for _, c in cands], targets)
                 tried += len(cands)
-                scored = [(r["iou"], label, cand, r) for (label, cand), r in zip(cands, out["results"]) if r.get("ok")]
-                if scored:
-                    iou, label, cand, r = max(scored, key=lambda t: t[0])
-                    if iou > cur + 0.002:
-                        notes.append(f"roof search: {label} (IoU {cur:.3f} -> {iou:.3f})")
-                        spec, cur, renders, changes = cand, iou, r["renders"], changes + 1
+                shapes: dict[str, tuple[float, str, dict]] = {}   # roof shape -> best (iou, label, spec)
+                for (label, cand), r in zip(cands, res):
+                    k = roof_key(cand["masses"][i]["roof"])
+                    if r.get("ok") and (k not in shapes or rs(r) > shapes[k][0]):
+                        shapes[k] = (rs(r), label, cand)
+                # 2) each shape at its best height again, with chimneys / rooftop units
+                if settings.roof_attachments:
+                    att = [(k, lab, c) for k, (_, _, base) in shapes.items()
+                           for lab, c in roof_attachment_candidates(base, i)]
+                    res = await _score_all([c for _, _, c in att], targets)
+                    tried += len(att)
+                    for (k, lab, c), r in zip(att, res):
+                        if r.get("ok") and rs(r) > shapes[k][0]:
+                            shapes[k] = (rs(r), f"{shapes[k][1]} ({lab})", c)
+                cur_k = roof_key(work["masses"][i]["roof"])
+                if cur_k not in shapes:
+                    continue
+                win = max(shapes, key=lambda k: shapes[k][0])
+                if win != cur_k and shapes[win][0] > shapes[cur_k][0] + 0.002:
+                    notes.append(f"roof search: {shapes[win][1].replace('current roof', 'mass ' + str(i))} "
+                                 f"(roof score {shapes[cur_k][0]:.3f} -> {shapes[win][0]:.3f})")
+                    work, cur, changed, changes = shapes[win][2], shapes[win][0], True, changes + 1
+                else:
+                    work, cur = shapes[cur_k][2], shapes[cur_k][0]   # same roof, best attachments
+                # 3) fine height refinement of the chosen roof (hill-climb between the ladder's rungs)
+                for _ in range(3):
+                    hc = roof_height_candidates(work, i)
+                    if not hc:
+                        break
+                    res = await _score_all([c for _, c in hc], targets)
+                    tried += len(hc)
+                    scored = [(rs(r), label, c) for (label, c), r in zip(hc, res) if r.get("ok")]
+                    if not scored:
+                        break
+                    iou, label, c = max(scored, key=lambda t: t[0])
+                    if iou <= cur + 0.002:
+                        break
+                    notes.append(f"roof search: {label} (roof score {cur:.3f} -> {iou:.3f})")
+                    work, cur, changed, changes = c, iou, True, changes + 1
+            if not changed:
+                break
         update = {"search_renders": state.get("search_renders", 0) + tried,
                   "search_changes": state.get("search_changes", 0) + changes,
                   "notes": notes or [f"roof search: tried {tried} alternatives, kept the critic's roofs"]}
-        if changes:
-            record = {"stage": "massing", "iteration": best["iteration"] + 1, "spec": spec, "renders": renders,
-                      "metrics": {}, "diagnosis": {}, "windows": None, "score": cur,
-                      "changed": diff_specs(best["spec"], spec), "source": "roof search"}
+        found = [f"mass {i}: {d['chimneys']} chimneys, {d['rooftop_units']} rooftop units"
+                 for i, d in enumerate(work["details"]) if d["chimneys"] or d["rooftop_units"]]
+        if found:
+            update["notes"].append("roof search: the outline matches best with " + "; ".join(found))
+        spec = strip_attachments(work)
+        if layout_of(spec) != layout_of(start):
+            r = (await _score_all([spec], targets, massing_only=True))[0]
+            tried += 1
+            update["search_renders"] += 1
+            record = {"stage": "massing", "iteration": best["iteration"] + 1, "spec": spec,
+                      "renders": r["renders"], "metrics": {}, "diagnosis": {}, "windows": None,
+                      "score": r["iou"], "changed": diff_specs(start, spec), "source": "roof search"}
             update.update({"history": [record], "best_massing": record, "spec": spec})
         return update
 
@@ -428,33 +524,41 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
         if not base.get("ok") or not base["results"][0].get("ok"):
             raise RuntimeError(f"score_variants failed: {base.get('errors') or base['results'][0].get('errors')}")
         cur, tried, notes, accepted_all = base["results"][0]["detail_error"], 1, [], []
+        # 1) window counts, scored by the window detector (pixel difference is not reliable for counts
+        #    far from the truth). Every mass first, then a second sweep: wings and the main body share
+        #    window rows, so a wrong wing count can hide a wrong main count until the wing is fixed.
+        #    Hill-climb so 3 -> 5 -> 6 is reachable.
+        for _sweep in range(settings.window_sweeps):
+            changed = False
+            for i in range(len(spec["masses"])):
+                for _ in range(3):
+                    wc = window_count_candidates(spec, i)
+                    if not wc:
+                        break
+                    out = await tools.call("score_variants", {"specs": [spec] + [c for _, c in wc],
+                                                              "target_images": targets, "count_windows": True})
+                    if not out.get("ok"):
+                        raise RuntimeError(f"score_variants failed: {out.get('errors')}")
+                    tried += len(wc) + 1
+                    res = out["results"]
+                    if not res[0].get("ok") or "window_distance" not in res[0]:
+                        break
+                    here = (res[0]["window_distance"], res[0]["detail_error"])
+                    scored = [((r["window_distance"], r["detail_error"]), label, cand)
+                              for (label, cand), r in zip(wc, res[1:]) if r.get("ok")]
+                    if not scored:
+                        break
+                    key, label, cand = min(scored, key=lambda t: t[0])
+                    if key[0] < here[0] - 1e-6 or (abs(key[0] - here[0]) <= 1e-6
+                                                   and key[1] < here[1] * (1 - settings.feature_min_gain)):
+                        notes.append(f"window search: {label} (window rows off by {here[0]:g} -> {key[0]:g})")
+                        spec, cur, changed = cand, key[1], True
+                        accepted_all.append(label)
+                    else:
+                        break
+            if not changed:
+                break
         for i in range(len(spec["masses"])):
-            # 1) window count for this mass, scored by the window detector (pixel difference is not
-            #    reliable for counts far from the truth); hill-climb so 3 -> 5 -> 6 is reachable
-            for _ in range(3):
-                wc = window_count_candidates(spec, i)
-                if not wc:
-                    break
-                out = await tools.call("score_variants", {"specs": [spec] + [c for _, c in wc],
-                                                          "target_images": targets, "count_windows": True})
-                if not out.get("ok"):
-                    raise RuntimeError(f"score_variants failed: {out.get('errors')}")
-                tried += len(wc) + 1
-                res = out["results"]
-                if not res[0].get("ok") or "window_distance" not in res[0]:
-                    break
-                here = (res[0]["window_distance"], res[0]["detail_error"])
-                scored = [((r["window_distance"], r["detail_error"]), label, cand)
-                          for (label, cand), r in zip(wc, res[1:]) if r.get("ok")]
-                if not scored:
-                    break
-                key, label, cand = min(scored, key=lambda t: t[0])
-                if key[0] < here[0] or (key[0] == here[0] and key[1] < here[1] * (1 - settings.feature_min_gain)):
-                    notes.append(f"window search: {label} (window rows off by {here[0]} -> {key[0]})")
-                    spec, cur = cand, key[1]
-                    accepted_all.append(label)
-                else:
-                    break
             # 2) on/off features for this mass
             cands = feature_candidates(spec, i)
             if not cands:
