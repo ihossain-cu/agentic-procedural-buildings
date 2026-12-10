@@ -18,7 +18,8 @@ from pathlib import Path
 from .spec import BuildingSpec
 
 SCRIPT = Path(__file__).resolve().parent.parent / "blender" / "build_building.py"
-VIEWS = ("front", "three_quarter")
+VIEWS = ("front", "three_quarter")           # single-building views used by the agents
+SCENE_VIEWS = ("aerial", "top", "front", "three_quarter")
 
 
 class BlenderError(RuntimeError):
@@ -134,3 +135,43 @@ def render_many(runner: "BlenderRunner", specs: list[BuildingSpec], views=("fron
             tail = (proc.stderr or proc.stdout or "")[-1500:]
             out.append(BlenderError(f"batch item {k} failed (exit {proc.returncode}):\n{tail}"))
     return out
+
+
+def render_scene(runner: "BlenderRunner", meshes: dict[str, BuildingSpec], instances: list[tuple[str, dict]],
+                 views=("aerial", "top"), resolution: int = 1024, run_id: str | None = None,
+                 save_blend: Path | None = None) -> RenderResult:
+    """Render many placed buildings in one scene. `meshes` maps a key to a spec (its placement is
+    ignored); `instances` lists (key, placement dict). Instances with the same key share one mesh."""
+    bad = [v for v in views if v not in SCENE_VIEWS]
+    if bad:
+        raise ValueError(f"unknown views {bad}; choose from {list(SCENE_VIEWS)}")
+    missing = {k for k, _ in instances} - set(meshes)
+    if missing:
+        raise ValueError(f"instances refer to unknown mesh keys: {sorted(missing)[:5]}")
+    run_id = run_id or f"scene_{uuid.uuid4().hex[:8]}"
+    out_dir = runner.workspace / "runs" / run_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scene = {
+        "meshes": {k: spec.build_payload() for k, spec in meshes.items()},
+        "instances": [{"key": k, "placement": dict(p)} for k, p in instances],
+    }
+    scene_path = out_dir / "scene.json"
+    scene_path.write_text(json.dumps(scene))
+    cmd = [
+        blender_executable(), "-b", "--factory-startup", "--python", str(SCRIPT), "--",
+        "--scene", str(scene_path), "--out-dir", str(out_dir), "--views", ",".join(views),
+        "--resolution", str(resolution), "--engine", runner.engine,
+    ]
+    if save_blend is not None:
+        cmd += ["--save-blend", str(save_blend)]
+    timeout = runner.timeout_s + len(instances)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise BlenderError(f"Blender scene timed out after {timeout}s") from exc
+    stats_path = out_dir / "stats.json"
+    if proc.returncode != 0 or not stats_path.exists():
+        tail = (proc.stderr or proc.stdout or "")[-2000:]
+        raise BlenderError(f"Blender scene failed (exit {proc.returncode}):\n{tail}")
+    stats = json.loads(stats_path.read_text())
+    return RenderResult(run_id=run_id, out_dir=out_dir, renders=stats["renders"], stats=stats)

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-procedural-buildings"
+version = "0.2.0"
+description = "Procedural buildings in Blender with an MCP server and LangGraph reconstruction agents"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pydantic>=2.7", "numpy>=1.26", "pillow>=10.0", "scikit-image>=0.22", "scipy>=1.11"]
+
+[project.optional-dependencies]
+agent = ["mcp>=2.0,<3", "anyio>=4.0", "langgraph>=0.4", "langchain-openai>=0.3.9"]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+include = ["pba*"]

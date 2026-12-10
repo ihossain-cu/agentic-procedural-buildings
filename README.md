@@ -83,7 +83,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env        # add OPENAI_API_KEY and PBA_MODEL; set BLENDER_PATH if blender is not on PATH
 
-pytest -q                   # 47 tests; no Blender or API key needed
+pytest -q                   # 98 tests; no Blender or API key needed
 python -m pba.smoke         # renders four example buildings into workspace/runs/
 ```
 
@@ -142,11 +142,13 @@ pba/spec.py            building specification (Pydantic), validation, sampler, e
 pba/mcp_server.py      MCP server exposing Blender
 pba/measure.py         window detection, silhouette diagnosis, detail error
 pba/metrics.py         IoU + SSIM
-pba/blender_runner.py  headless Blender runner (single and batch)
+pba/geometry.py        building geometry in plain Python: one merged mesh per building, no Blender needed
+pba/blender_runner.py  headless Blender runner (single, batch, and multi-building scenes)
+pba/stress.py          district-scale stress test: many placed buildings in one scene
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
-blender/               geometry and rendering script (runs inside Blender)
+blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 unit tests with a fake renderer, a scripted LLM and real Blender fixtures
+tests/                 98 unit tests: geometry, fake renderer, scripted LLM, real Blender fixtures
 ```
 
 ## Design notes
@@ -155,6 +157,16 @@ tests/                 unit tests with a fake renderer, a scripted LLM and real 
 - **Guardrails.** Two-level validation (field ranges, then structural rules such as "a tower must stand inside a flat-roofed mass") with errors fed back for self-repair. File access is confined to a workspace, export names are sanitised, and a human approves the only destructive tool.
 - **Best so far, not last.** Each stage keeps its best-scoring iteration, so a bad edit cannot make the result worse.
 - **Scale-free evaluation.** Renders are framed to fit the building, so absolute size cannot be recovered from one image. Metrics compare counts, types and proportions.
+
+## Scenes of many buildings
+
+The building geometry is plain Python (`pba/geometry.py`): one merged mesh per building, verified identical to the earlier Blender-side builder on 304 buildings. Buildings carry a `Placement` (position and rotation), identical buildings share one mesh, and `render_scene` renders many placed buildings in one Blender scene with aerial and top-down views.
+
+```bash
+python -m pba.stress --n 200 --distinct 20     # 200 buildings, 20 designs: build and render times
+```
+
+This is the foundation of the companion project [agentic-procedural-urban](https://github.com/ihossain-cu/agentic-procedural-urban), which combines these buildings with plants from [agentic-procedural-plants](https://github.com/ihossain-cu/agentic-procedural-plants) into generated towns. Install this package with `pip install -e .` to use it from there.
 
 ## Limitations and next steps
 

@@ -102,6 +102,14 @@ class Palette(BaseModel):
         return v.lower()
 
 
+class Placement(BaseModel):
+    """Where the building stands in a larger scene (a street, a district). Applied as an object
+    transform, so identical buildings can share one mesh. The default puts it at the origin."""
+    x: float = Field(0.0, ge=-5000, le=5000, description="World position of the local origin (m).")
+    y: float = Field(0.0, ge=-5000, le=5000)
+    rotation_deg: float = Field(0.0, ge=-180, le=180, description="Counter-clockwise, seen from above.")
+
+
 class MassingFields(BaseModel):
     ground_floor_height: float = Field(3.6, ge=3.0, le=6.0, description="First storey of ground masses.")
     floor_height: float = Field(3.0, ge=2.5, le=4.5, description="Every other storey.")
@@ -112,6 +120,7 @@ class MassingFields(BaseModel):
 class BuildingSpecFields(MassingFields):
     details: list[MassDetails] = Field(default_factory=lambda: [MassDetails(has_door=True)],
                                        description="One entry per mass, same order as masses.")
+    placement: Placement = Field(default_factory=Placement)
 
 
 def blank_details() -> MassDetails:
@@ -242,6 +251,10 @@ class BuildingSpec(BuildingSpecFields):
         """Same massing with every detail switched off (used by the massing stage)."""
         return BuildingSpec(**{**self.model_dump(), "details": [blank_details().model_dump() for _ in self.masses]})
 
+    def geometry_key(self) -> str:
+        """Identical keys mean identical meshes (placement excluded), so they can be instanced."""
+        return self.model_copy(update={"placement": Placement()}).model_dump_json()
+
     def build_payload(self) -> dict:
         """Everything the Blender script needs, with derived geometry precomputed."""
         masses = []
@@ -255,7 +268,7 @@ class BuildingSpec(BuildingSpecFields):
                 "side_windows": self.side_windows(i),
                 "has_child": any(o.on_top_of == i for o in self.masses),
             })
-        return {"palette": self.palette.model_dump(), "masses": masses}
+        return {"palette": self.palette.model_dump(), "masses": masses, "placement": self.placement.model_dump()}
 
 
 def validate_spec(data: dict) -> tuple[BuildingSpec | None, list[str]]:
