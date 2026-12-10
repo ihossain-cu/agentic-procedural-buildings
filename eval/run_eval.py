@@ -35,7 +35,8 @@ async def run(args) -> None:
     llm = OpenAIStructuredLLM()
     settings = AgentSettings(max_massing_iterations=args.massing_iterations,
                              max_detail_iterations=args.detail_iterations, score_threshold=args.threshold,
-                             roof_search=not args.no_search, feature_search=not args.no_search)
+                             roof_search=not args.no_search, feature_search=not args.no_search,
+                             fallback_to_last_valid=not args.no_fallback)
     rows = []
     tid_layout = {}
     layouts_file = targets_dir / "layouts.json"
@@ -71,6 +72,7 @@ async def run(args) -> None:
                 "massing_iterations": len(massing),
                 "detail_iterations": len(detail),
                 "self_repairs": result.get("repairs", 0),
+                "spec_fallbacks": result.get("fallbacks", 0),
                 "critic_overrules": result.get("overrules", 0),
                 "search_changes": result.get("search_changes", 0),
                 "search_renders": result.get("search_renders", 0),
@@ -97,7 +99,7 @@ async def run(args) -> None:
     summary = f"""# Evaluation summary
 
 Targets: {len(rows)} ({len(ok)} completed, {len(rows) - len(ok)} errors)
-Model: {llm.model_name}; iterations {args.massing_iterations} massing + {args.detail_iterations} detail; search {'off' if args.no_search else 'on'}; threshold {args.threshold}; views {args.views}
+Model: {llm.model_name}; iterations {args.massing_iterations} massing + {args.detail_iterations} detail; search {'off' if args.no_search else 'on'}; fallback {'off' if args.no_fallback else 'on'}; threshold {args.threshold}; views {args.views}
 
 | Metric | Value |
 |---|---|
@@ -117,6 +119,7 @@ Model: {llm.model_name}; iterations {args.massing_iterations} massing + {args.de
 | **Cost** | |
 | Mean massing / detail iterations | {mean('massing_iterations')} / {mean('detail_iterations')} |
 | Mean self-repairs per run | {mean('self_repairs')} |
+| Runs that kept the last valid spec (no valid LLM answer after repairs) | {pct('spec_fallbacks')} |
 | Mean critic overrules per run (stopped too early, sent back) | {mean('critic_overrules')} |
 | Mean changes made by render-and-test search | {mean('search_changes')} |
 | Mean candidate renders for search | {mean('search_renders')} |
@@ -145,6 +148,8 @@ def main() -> None:
     p.add_argument("--massing-iterations", type=int, default=4)
     p.add_argument("--detail-iterations", type=int, default=2)
     p.add_argument("--no-search", action="store_true", help="skip the render-and-test roof and feature search")
+    p.add_argument("--no-fallback", action="store_true",
+                   help="fail the run instead of keeping the last valid spec when the LLM gives no valid spec")
     p.add_argument("--threshold", type=float, default=0.95)
     p.add_argument("--limit", type=int, default=None)
     load_dotenv()

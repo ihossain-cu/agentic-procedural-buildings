@@ -170,9 +170,79 @@ def test_text_only_mode_ends_when_critics_are_satisfied(runner):
 
 
 def test_gives_up_after_too_many_invalid_answers(runner, target):
+    # the massing planner has no earlier valid spec to fall back to
     llm = ScriptedLLM(["parse error"] * 4)
     with pytest.raises(Exception, match="no valid spec"):
         run_agent(runner, llm, AgentSettings(max_repairs=3), None, {"target_images": target, "export_name": "x"})
+
+
+BAD = ["parse error"] * 4  # max_repairs=3 -> 4 failed attempts
+
+
+def test_massing_critic_without_valid_spec_keeps_best_massing(runner, target):
+    llm = ScriptedLLM([
+        MassingPlan(rationale="", building=layout(num_floors=5)),
+        *BAD,                                                              # massing critic never valid
+        DetailPlan(rationale="", details=details()),
+    ])
+    state = run_agent(runner, llm, AgentSettings(max_detail_iterations=1, **NO_SEARCH), None,
+                      {"target_images": target, "export_name": "x"})
+    assert not llm.outputs
+    assert state["fallbacks"] == 1 and state["repairs"] == 3
+    assert state["massing_stop_reason"].startswith("no valid spec from the massing critic")
+    assert state["best_massing"]["spec"]["masses"][1]["num_floors"] == 5
+    assert [h["stage"] for h in state["history"]] == ["massing", "details"]
+    assert state["best"]["spec"]["details"][1]["facade"]["windows_per_floor"] == 6
+    assert any("kept the best valid massing" in n for n in state["notes"])
+
+
+def test_detail_planner_without_valid_spec_falls_back_to_blank_details(runner, target):
+    llm = ScriptedLLM([MassingPlan(rationale="", building=layout()), *BAD])
+    state = run_agent(runner, llm, AgentSettings(max_detail_iterations=1, **NO_SEARCH), None,
+                      {"target_images": target, "export_name": "x"})
+    assert not llm.outputs
+    assert state["fallbacks"] == 1
+    assert state["best"]["spec"] == state["best_massing"]["spec"]
+    assert state["best"]["spec"]["details"] == [DET, DET]
+    assert state["stop_reason"] == "max detail iterations reached"
+
+
+def test_detail_critic_without_valid_spec_keeps_best_model(runner, target):
+    llm = ScriptedLLM([
+        MassingPlan(rationale="", building=layout()),
+        DetailPlan(rationale="", details=details(tower_windows=3)),
+        *BAD,                                                              # detail critic never valid
+    ])
+    state = run_agent(runner, llm, AgentSettings(score_threshold=0.99, max_detail_iterations=4,
+                                                 require_window_match=False, **NO_SEARCH),
+                      None, {"target_images": target, "export_name": "x"})
+    assert not llm.outputs
+    assert state["fallbacks"] == 1 and state["repairs"] == 3
+    assert state["stop_reason"].startswith("no valid spec from the detail critic")
+    assert state["best"]["spec"]["details"][1]["facade"]["windows_per_floor"] == 3
+    assert [h["stage"] for h in state["history"]] == ["massing", "details"]
+
+
+def test_overruled_critic_without_valid_retry_keeps_its_first_answer(runner, target):
+    llm = ScriptedLLM([
+        MassingPlan(rationale="", building=layout(num_floors=2)),
+        MassingCritique(assessment="looks right", issues=[], matches_goal=True, building=layout(num_floors=2)),
+        *BAD,                                                              # retry after the overrule never valid
+        DetailPlan(rationale="", details=details()),
+    ])
+    state = run_agent(runner, llm, AgentSettings(max_detail_iterations=1, **NO_SEARCH), None,
+                      {"target_images": target, "export_name": "x"})
+    assert not llm.outputs
+    assert state["overrules"] == 1 and state["fallbacks"] == 1 and state["repairs"] == 3
+    assert state["massing_stop_reason"] == "critic judged the massing a match"
+    assert state["best_massing"]["spec"]["masses"][1]["num_floors"] == 2
+
+
+def test_fallback_can_be_turned_off(runner, target):
+    llm = ScriptedLLM([MassingPlan(rationale="", building=layout(num_floors=5)), *BAD])
+    with pytest.raises(Exception, match="no valid spec"):
+        run_agent(runner, llm, AgentSettings(fallback_to_last_valid=False, **NO_SEARCH), None,
+                  {"target_images": target, "export_name": "x"})
 
 
 def test_massing_critic_overruled_when_iou_is_low(runner, target):
