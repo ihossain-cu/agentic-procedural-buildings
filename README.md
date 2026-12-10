@@ -171,6 +171,6 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 ## Limitations and next steps
 
 - U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics.
-- Runs stop if the LLM cannot produce a valid spec after 3 repairs; falling back to the last valid spec would make every run complete.
+- When a critic or the detail planner cannot produce a valid spec after 3 repairs, the run now keeps the last valid spec (the best massing, or the fixed massing with blank details for the render-and-test feature search to fill in) and carries on; `--no-fallback` restores the old behaviour. The massing planner has no earlier spec, so a failure there still stops the run. The results table above predates this change and has not been re-run.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.
 - Planned: critics as separate services speaking the Agent2Agent (A2A) protocol; tracing (LangSmith or Langfuse); emitting Blender Geometry Nodes graphs; Docker image.
