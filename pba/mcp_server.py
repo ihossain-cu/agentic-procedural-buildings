@@ -31,7 +31,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from .blender_runner import VIEWS, BlenderError, BlenderRunner, render_many
-from .measure import describe_layout, detail_error, diagnose, signature_distance, window_layout
+from .measure import describe_layout, detail_error, diagnose, layout_distance, window_layout
 from .metrics import compare_images
 from .spec import BuildingSpec, validate_spec
 
@@ -140,7 +140,8 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
         Per candidate: mean silhouette IoU, mean detail_error (blurred colour difference, lower is better),
         mean combined score and render paths. Used to settle discrete choices (roof type, on/off features)
         by testing them instead of guessing. With count_windows=true, each result also carries the window
-        rows detected in its front view and their distance to the target's (0 = same layout).
+        rows detected in its front view and their distance to the target's (0 = same layout; counts
+        and window positions both count, so a partly hidden facade still has a measurable distance).
         At most 40 candidates per call."""
         if not specs or len(specs) > 40:
             return {"ok": False, "errors": ["give between 1 and 40 specs"]}
@@ -152,7 +153,7 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
             targets[view] = t
         if not targets:
             return {"ok": False, "errors": ["give at least one target image"]}
-        target_sig = window_layout(targets["front"])["signature"] if count_windows and "front" in targets else None
+        target_layout = window_layout(targets["front"]) if count_windows and "front" in targets else None
         parsed_specs, results = [], [None] * len(specs)
         for k, spec in enumerate(specs):
             parsed, errors = validate_spec(spec)
@@ -179,9 +180,9 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
                 results[k] = {"ok": True, "iou": mean("iou"), "score": mean("score"),
                               "detail_error": mean("detail_error"), "renders": res.renders, "per_view": per}
                 if count_windows and "front" in targets:
-                    sig = window_layout(res.renders["front"])["signature"]
-                    results[k]["window_signature"] = sig
-                    results[k]["window_distance"] = signature_distance(sig, target_sig)
+                    lay = window_layout(res.renders["front"])
+                    results[k]["window_signature"] = lay["signature"]
+                    results[k]["window_distance"] = layout_distance(lay, target_layout)
         return {"ok": True, "results": results}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False))

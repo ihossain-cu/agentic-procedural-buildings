@@ -173,6 +173,7 @@ def window_layout(image_path: str | Path) -> dict:
         rows.append({
             "z": round(nz(np.mean([b["cz"] for b in items])), 3),
             "count": len(items),
+            "centers": [round(nx(b["cx"]), 4) for b in items],
             "segments": [seg_info(sg) for sg in segs],
             "wide_windows": wide,
             "small_windows": small,
@@ -211,6 +212,45 @@ def signature_distance(a: list[list[int]], b: list[list[int]]) -> int:
         else:
             total += abs(sum(a[k]) - sum(b[k])) + abs(len(a[k]) - len(b[k]))
     return total
+
+
+def _row_distance(a: list[float], b: list[float], tol: float) -> float:
+    """Edit distance between two sorted lists of window centres: a missing or extra window costs 1,
+    a matched pair costs its offset in units of `tol` (capped at 1). Monotone alignment by dynamic
+    programming, so a window can only match its counterpart in the same left-to-right order."""
+    n, m = len(a), len(b)
+    D = np.zeros((n + 1, m + 1))
+    D[:, 0], D[0, :] = np.arange(n + 1), np.arange(m + 1)
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            D[i, j] = min(D[i - 1, j] + 1, D[i, j - 1] + 1,
+                          D[i - 1, j - 1] + min(1.0, abs(a[i - 1] - b[j - 1]) / tol))
+    return float(D[n, m])
+
+
+def layout_distance(render: dict, target: dict) -> float:
+    """How different two window layouts (from window_layout) are, using window POSITIONS as well as counts.
+
+    Rows are compared bottom to top. Within a row, windows are aligned left to right: a missing or
+    extra window costs 1 and a shifted one costs its offset as a fraction of half the target's window
+    spacing (at most 1). A missing or extra row costs 5 plus its windows, as in signature_distance.
+
+    Counts alone cannot tell 10 from 11 windows on a facade that a wing partly hides (both may show
+    7), nor which mass a window belongs to; the positions can, because the spacing differs."""
+    ra, rb = render.get("rows") or [], target.get("rows") or []
+    total = 0.0
+    for k in range(max(len(ra), len(rb))):
+        if k >= len(ra) or k >= len(rb):
+            total += 5 + (ra[k] if k < len(ra) else rb[k])["count"]
+            continue
+        a, b = ra[k].get("centers"), rb[k].get("centers")
+        if a is None or b is None:  # layouts from before centres were recorded: fall back to counts
+            total += abs(ra[k]["count"] - rb[k]["count"])
+            continue
+        pitches = [s["spacing"] for s in rb[k]["segments"] if s["spacing"]]
+        tol = 0.5 * float(np.median(pitches)) if pitches else 0.025
+        total += _row_distance(a, b, max(tol, 0.005))
+    return round(total, 3)
 
 
 def describe_layout(layout: dict) -> str:

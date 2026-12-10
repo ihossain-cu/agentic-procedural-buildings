@@ -73,6 +73,30 @@ Each version was evaluated on the same six-building validation set, and the next
 
 The clearest lesson: the vision critics were good at saying something was wrong, but poor at saying what or by how much. Giving them measurements (where the silhouette differs, how many windows each row has) and replacing guesses with render-and-test search did more than any prompt change. The detail critic consistently added less than 0.01 to the image score, so it was cut back.
 
+### Search fixes for roofs, windows and U plans (version 5, not yet benchmarked)
+
+The three weakest results above (roof types 59%, windows per floor 59%, lost U-plan wings) were traced to the searches, not the LLM. To isolate them, each search was run on its own from the **true** massing, with a numpy stand-in for Blender (`tests/mesh_runner.py`: the real mesh, the same cameras, flat colours; on the five Blender fixtures in `tests/data` it matches the silhouette at IoU ≥ 0.999 and finds identical window rows). Targets: the 24 benchmark buildings (`--seed 0`) and 36 more (`--seed 1`).
+
+| Search, started from | Before | After |
+|---|---|---|
+| Roof search, true massing, every visible roof flat (24 benchmark buildings) | 13/24 | 22/24 |
+| Same, 36 more buildings | 18/36 | 30/36 |
+| Same, widths and depths ±5% and palette colours ±30 (36 buildings) | 18/36 | 25/36 |
+| Window search, true spec, every count off by 1–3 (24 benchmark buildings): main mass exact | 17/24 | 23/24 |
+| Same, 36 more buildings | 22/36 | 35/36 |
+| U plan with its left wing removed: wing restored (20 U plans, with and without noise) | 0/20 | 20/20 |
+| L and T plans: wing wrongly added (40 runs) | – | 0/40 |
+
+What was wrong, and what changed:
+
+- **Roofs: chimneys and rooftop units.** Roofs were scored on bare massing renders against a target that shows chimneys and rooftop units. A low pitched roof covering the units fitted the outline better than the true flat roof. Every roof shape is now also scored with 1–3 rooftop units and 1–2 chimneys; these are removed again before the detail stage.
+- **Roofs: hidden by the outline.** A wing's roof in front of a taller main body lies inside the building's outline, so silhouette IoU cannot see it. The roof score is now IoU − 4 × `detail_error` (the blurred colour difference), which sees roof-coloured against wall-coloured pixels. On 40 roofs scored offline, IoU alone picked the right type 16 times, with attachments 28, with the colour term 37 (36 with a palette 30 levels off).
+- **Roofs: heights and order.** Types are now compared on a ladder of eight heights (0.1–0.55 × the smaller footprint side), the winner's height is refined by hill-climbing, and all roofs get a second pass, because a roof chosen while a neighbour's was still wrong can absorb that error.
+- **Windows.** The window search compared only the number of windows per row. When a wing hides part of the main facade, 10 and 11 windows can both leave 7 visible, and a wrong wing count could be balanced by a wrong main count. Rows are now compared by window positions as well (`measure.layout_distance`), and all masses are searched twice.
+- **U plans.** Before the roof search, a lone off-centre wing is mirrored across the main body and kept if the score improves by more than 0.01. This needs the three-quarter target: in the front view a second identical wing changes nothing.
+
+Cost: the roof search now renders about 175 candidates per building (singles 96, L/T 230, U 340) instead of about 25. This has not been timed in Blender yet. The quick benchmark (`eval.run_eval --limit 6`) still has to be run with Blender and the LLM before these numbers go in the results table above.
+
 ## Quick start
 
 Requires Python 3.10+, Blender 4.x and an OpenAI API key for a vision-capable model.
@@ -83,7 +107,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env        # add OPENAI_API_KEY and PBA_MODEL; set BLENDER_PATH if blender is not on PATH
 
-pytest -q                   # 98 tests; no Blender or API key needed
+pytest -q                   # 114 tests; no Blender or API key needed
 python -m pba.smoke         # renders four example buildings into workspace/runs/
 ```
 
@@ -148,7 +172,8 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 98 unit tests: geometry, fake renderer, scripted LLM, real Blender fixtures
+tests/                 114 unit tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+                       real Blender fixtures
 ```
 
 ## Design notes
@@ -170,7 +195,7 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 
 ## Limitations and next steps
 
-- U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics.
+- U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest benchmark metrics. Version 5 (above) targets all three but has not been benchmarked with Blender and the LLM yet. Remaining roof errors in the stand-in runs are mostly mansard against hip or gable on narrow wings.
 - Runs stop if the LLM cannot produce a valid spec after 3 repairs; falling back to the last valid spec would make every run complete.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.
 - Planned: critics as separate services speaking the Agent2Agent (A2A) protocol; tracing (LangSmith or Langfuse); emitting Blender Geometry Nodes graphs; Docker image.
