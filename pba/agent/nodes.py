@@ -56,6 +56,7 @@ from .search import (
     combine,
     feature_candidates,
     mirrored_wing_candidates,
+    u_plan_candidates,
     roof_attachment_candidates,
     roof_height_candidates,
     roof_key,
@@ -89,6 +90,8 @@ class AgentSettings:
     roof_attachments: bool = True    # score roof shapes with chimneys / rooftop units as well
     wing_search: bool = True         # before the roof search: try mirroring a lone off-centre wing
     wing_min_gain: float = 0.01      # score gain needed to add a mirrored wing
+    u_plan_search: bool = True       # ...and rebuilding 2-3 side-by-side ground masses as a U plan
+    u_plan_min_gain: float = 0.005   # score gain needed to rebuild as a U plan
     roof_colour_weight: float = 4.0  # roof search score = IoU - weight x detail_error (0 = IoU only)
     roof_score: str = "region"       # "region": score each roof where it can appear; "whole": the whole image
     max_repairs: int = 3
@@ -446,16 +449,19 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
         work, notes, tried, changes = start, [], 0, 0
         # 0) a U plan's second wing, which the front outline does not show
         if settings.wing_search and "three_quarter" in targets:   # the front view cannot show it
-            wc = mirrored_wing_candidates(work)
+            # each candidate with the score gain it needs: a mirrored wing, or the whole plan rebuilt as a U
+            wc = [(label, c, settings.wing_min_gain) for label, c in mirrored_wing_candidates(work)]
+            if settings.u_plan_search:
+                wc += [(label, c, settings.u_plan_min_gain) for label, c in u_plan_candidates(work)]
             if wc:
-                res = await _score_all([work] + [c for _, c in wc], targets)
+                res = await _score_all([work] + [c for _, c, _ in wc], targets)
                 tried += len(wc) + 1
                 if res[0].get("ok"):
                     here = rs(res[0])
-                    scored = [(rs(r), label, c) for (label, c), r in zip(wc, res[1:]) if r.get("ok")]
+                    scored = [(rs(r) - gain, rs(r), label, c) for (label, c, gain), r in zip(wc, res[1:]) if r.get("ok")]
                     if scored:
-                        sc, label, c = max(scored, key=lambda t: t[0])
-                        if sc > here + settings.wing_min_gain:
+                        margin, sc, label, c = max(scored, key=lambda t: t[0])
+                        if margin > here:
                             notes.append(f"wing search: {label} (roof score {here:.3f} -> {sc:.3f})")
                             work, changes = c, changes + 1
         for _sweep in range(settings.roof_sweeps):
