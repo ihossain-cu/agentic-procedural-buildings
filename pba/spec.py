@@ -129,6 +129,17 @@ class Palette(BaseModel):
         return v.lower()
 
 
+class Finish(BaseModel):
+    """What the surfaces are made of, for Eevee and Cycles renders (Workbench, the measurements and the
+    previews keep the flat palette colours). The palette colours stay the base colours: brick walls in a
+    red palette are red brick. Choose from what the image shows; the sizes and shading come from code."""
+    wall: Literal["plain", "brick", "stone", "stucco", "siding", "concrete", "glass"] = Field(
+        "plain", description="Wall surface: siding = horizontal boards; glass = a glazed office facade.")
+    roof: Literal["plain", "tile", "shingle", "slate", "metal", "membrane"] = Field(
+        "plain", description="Pitched-roof covering (flat roofs show their walls' tops, kept plain).")
+    weathering: Literal["new", "lived_in", "old"] = Field("lived_in", description="Grime, streaks and faded colour.")
+
+
 class Placement(BaseModel):
     """Where the building stands in a larger scene (a street, a district). Applied as an object
     transform, so identical buildings can share one mesh. The default puts it at the origin."""
@@ -155,6 +166,7 @@ class BuildingSpecFields(MassingFields):
     details: list[MassDetails] = Field(default_factory=lambda: [MassDetails(has_door=True)],
                                        description="One entry per mass, same order as masses.")
     placement: Placement = Field(default_factory=Placement)
+    finish: Optional[Finish] = Field(None, description="Surface materials for textured renders; null = flat colours.")
 
 
 def blank_details() -> MassDetails:
@@ -357,7 +369,10 @@ class BuildingSpec(BuildingSpecFields):
                 "side_windows": self.side_windows(i),
                 "has_child": any(o.on_top_of == i for o in self.masses),
             })
-        return {"palette": self.palette.model_dump(), "masses": masses, "placement": self.placement.model_dump()}
+        out = {"palette": self.palette.model_dump(), "masses": masses, "placement": self.placement.model_dump()}
+        if self.finish is not None:                     # absent without a finish: the payload stays as it was
+            out["finish"] = self.finish.model_dump()
+        return out
 
 
 def validate_spec(data: dict) -> tuple[BuildingSpec | None, list[str]]:

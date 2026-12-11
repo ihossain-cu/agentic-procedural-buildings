@@ -195,6 +195,21 @@ Storeys are still counted on houses, townhouse rows and strip malls. Windows per
 
 **Limitations.** Masses are still rectangles, at most 60 × 40 m each and 100 m overall. That fits a neighbourhood shopping plaza but not a regional enclosed mall. Bay windows are on ground masses only, and only on the front of their mass. The window detector has not been tested on porches and canopies, which hide part of the ground floor.
 
+### Textured materials and UVs (version 10, pba 0.4)
+
+![A house, a townhouse row and a strip mall with finishes, Cycles](docs/materials_cycles.png)
+
+*Typology seed 3 of each type in Cycles (64 samples): siding and shingle, brick and slate (old), stucco and membrane (new).*
+
+- **`finish`** is a new optional field: `wall` (plain, brick, stone, stucco, siding, concrete, glass), `roof` (plain, tile, shingle, slate, metal, membrane) and `weathering` (new, lived_in, old). It is null by default, and then the build payload, the raw mesh and every render are exactly as before (tested on all `tests/data` fixtures).
+- **UVs** come from one pure-Python function, `pba.geometry.face_uvs`, run after the build, so no builder changed. Each face is projected onto its own plane in metres: u along the face, v straight up a wall or up a roof slope. Brick courses therefore line up across walls and masses, and shingle rows run along the eaves. Tests check one UV per face corner, finite values within the building's extent, v = height on every wall, and that edge lengths are preserved.
+- **Material descriptors** (`pba/materials.py`): with a finish, each raw-mesh material gets `pbr` = pattern, size in metres, roughness, metallic, an accent colour (mortar, gaps) and weathering. The palette colours stay the base colours. `pba.export.raw_mesh(spec)` writes `uvs` and `pbr` only when there is a finish.
+- **Blender**: `blender/pbr_materials.py` builds procedural node trees for Eevee and Cycles (Brick Texture for brick, ashlar stone, tiles, shingles and slate; bands for siding and standing-seam metal; noise for stucco and concrete; grime at the base and streaks for weathering; a bump from the pattern). No image files. **Workbench still reads only the flat colour**, so every measurement render is unchanged: the `t004` fixture rendered front and three-quarter before and after this change differs by 0 pixels.
+- **Agents**: the detail planner may name a finish from the photo (prompt and `DetailPlan.finish`). Search and critics ignore it, because their Workbench renders cannot see it. `pba.typologies.sample_finish(rng, building_type)` gives a plausible finish per type with its own rng, so typology seeds give the same buildings as before.
+- **Cost**: geometry and face counts are unchanged. Exporting 50 random buildings takes 0.15 s flat and 0.49 s with UVs. Benchmarks were not re-run, because nothing the benchmark renders or measures changed.
+
+**Limitations.** Projected UVs make each face start its pattern from world coordinates, so a pattern can be cut at a window panel's edge. Flat-roof tops are part of the wall boxes and stay plain in the shader. Glass is a flat glossy material with no mullions.
+
 ## Quick start
 
 Requires Python 3.10+, Blender 4.x and an OpenAI API key for a vision-capable model.
