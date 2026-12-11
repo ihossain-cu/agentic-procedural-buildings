@@ -638,6 +638,11 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
             on = [k for k in ("storefront", "cornice", "floor_bands", "pilasters") if f[k]]
             on += ["balconies"] if d["has_balconies"] else []
             on += [f"{k}={d[k]}" for k in ("dormers", "chimneys", "rooftop_units") if d[k]]
+            on += [k for k in ("sign_band", "canopy", "curtain_wall") if f.get(k)]
+            on += [k for k in ("porch", "garage_door", "party_walls") if d.get(k)]
+            on += [f"{k}={d[k]}" for k in ("front_steps", "bay_windows") if d.get(k)]
+            on += [f"units={d['units']}"] if d.get("units", 1) > 1 else []
+            on += [f"facade faces {d['facade_side']}"] if d.get("facade_side", "front") != "front" else []
             verified.append(f"mass {i} ({m['name']}): {', '.join(on) or 'no optional features'}")
         return {"spec": spec, "search_renders": state.get("search_renders", 0) + tried,
                 "search_changes": state.get("search_changes", 0) + len(accepted_all),

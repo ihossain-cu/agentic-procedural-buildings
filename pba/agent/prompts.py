@@ -30,7 +30,17 @@ Details, one entry per mass in the same order:
 - has_door: an entrance centred on that mass's front (ground masses only; usually the mass that
   sits furthest forward). has_balconies: a balcony under every front window from the second storey up.
 - dormers (gable/hip/mansard roofs), chimneys, rooftop_units (flat roofs with nothing on top).
-Rules: windows_per_floor x window_width <= 0.85 x mass width; window_sill_height + window_height <=
+- Building types (all optional; leave them at their defaults when the image does not show them):
+  houses: porch (covered, on posts, in front of the door), front_steps (a stoop up to a raised door),
+  bay_windows (angled bays beside the door; bay_full_height for every storey), garage_door, and
+  door_position left/right. Townhouse rows: ONE mass with units = number of houses, each unit with its
+  own door, steps, porch and bays; party_walls = no side windows. Malls and shopping plazas: storefront
+  with units = number of shops, sign_band (fascia above the shop windows), canopy, curtain_wall (glazed
+  front, e.g. the entrance block). facade_side left/right turns a mass's facade to face -x/+x, as on the
+  wings of a U-shaped plaza that face their courtyard; its windows_per_floor then run along its depth.
+  The code sizes porches, steps, bays, canopies and sign bands; you only choose them.
+Rules: windows_per_floor x window_width <= 0.85 x the facade length (the mass width, or its depth for
+facade_side left/right); windows_per_floor must be a multiple of units; window_sill_height + window_height <=
 floor_height - 0.25; door_height <= ground_floor_height - 0.2.
 
 Views: 'front' is an orthographic, straight-on view of the front. 'three_quarter' is a perspective view
