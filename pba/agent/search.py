@@ -146,6 +146,118 @@ def mirrored_wing_candidates(spec: dict) -> list[tuple[str, dict]]:
     return out
 
 
+U_WING_WIDTHS = (0.25, 0.33, 0.4)      # x the overall width
+U_MAIN_DEPTHS = (0.5, 0.65, 0.8)       # x the overall depth, from the back
+U_WING_DEPTHS = (0.5, 0.65, 0.8)       # x the overall depth, from the front
+
+
+def u_plan_candidates(spec: dict) -> list[tuple[str, dict]]:
+    """The building rebuilt as a U plan over the same overall footprint: a main body across the full
+    width at the back and two equal wings at both ends reaching the front.
+
+    Seen from the front, a U plan's outline is one wide block, so the planner often draws it as two
+    blocks side by side (main body plus one wing). Mirroring that wing does not help: the main body is
+    then off-centre and the mirror lands outside the building. These candidates start from the overall
+    footprint instead. Offered only for 2-3 ground masses with nothing stacked. Storeys: the main body
+    gets the most storeys, the wings those of the front-most mass; roofs and details are copied from
+    the largest and the front-most mass (the roof search runs afterwards)."""
+    ms = spec["masses"]
+    if not 2 <= len(ms) <= 3 or any(m.get("on_top_of") is not None for m in ms):
+        return []
+    x0, x1 = min(m["x"] - m["width"] / 2 for m in ms), max(m["x"] + m["width"] / 2 for m in ms)
+    y0, y1 = min(m["y"] - m["depth"] / 2 for m in ms), max(m["y"] + m["depth"] / 2 for m in ms)
+    W, D = x1 - x0, y1 - y0
+    big = max(range(len(ms)), key=lambda i: ms[i]["width"] * ms[i]["depth"])
+    front = min(range(len(ms)), key=lambda i: ms[i]["y"] - ms[i]["depth"] / 2)
+    out = []
+    for fw in U_WING_WIDTHS:
+        for fm in U_MAIN_DEPTHS:
+            for fd in U_WING_DEPTHS:
+                if fm + fd < 1.0:   # the wings must reach the main body
+                    continue
+                main = {**copy.deepcopy(ms[big]), "name": "main", "x": round((x0 + x1) / 2, 2),
+                        "width": round(W, 2), "depth": round(fm * D, 2), "y": round(y1 - fm * D / 2, 2),
+                        "num_floors": max(m["num_floors"] for m in ms)}
+                ww, wd = round(fw * W, 2), round(fd * D, 2)
+                wings = [{**copy.deepcopy(ms[front]), "name": name, "x": round(cx, 2), "width": ww,
+                          "depth": wd, "y": round(y0 + wd / 2, 2)}
+                         for name, cx in (("left wing", x0 + ww / 2), ("right wing", x1 - ww / 2))]
+
+                def rebuild(s, main=main, wings=wings):
+                    s["masses"] = [main] + wings
+                    s["details"] = [copy.deepcopy(s["details"][big])] + [copy.deepcopy(s["details"][front])
+                                                                         for _ in wings]
+                cand = _apply(spec, [rebuild])
+                if cand is not None:
+                    out.append((f"rebuild as a U plan (wings {fw:.2f} of the width and {fd:.2f} of the depth, "
+                                f"main body {fm:.2f} of the depth)", cand))
+    return out
+
+
+def flat_roofs(spec: dict) -> dict:
+    """The spec with every roof flat (parapets kept where the roof was already flat)."""
+    out = copy.deepcopy(spec)
+    for m in out["masses"]:
+        if m["roof"]["type"] != "flat":
+            m["roof"] = {**m["roof"], "type": "flat", "height": 0.0, "parapet_height": 0.6}
+    return out
+
+
+def _move_edge(i: int, edge: str, delta: float) -> Mutation:
+    """Move one edge of mass i's footprint outwards (delta > 0) or inwards, keeping the opposite edge."""
+    def f(s: dict) -> None:
+        m = s["masses"][i]
+        key, size, sign = {"left": ("x", "width", -1), "right": ("x", "width", 1),
+                           "front": ("y", "depth", -1), "back": ("y", "depth", 1)}[edge]
+        m[size] = round(m[size] + delta, 2)
+        m[key] = round(m[key] + sign * delta / 2, 2)
+    return f
+
+
+def _scale_plan(axis: str, f: float) -> Mutation:
+    def g(s: dict) -> None:
+        key, size = ("x", "width") if axis == "x" else ("y", "depth")
+        for m in s["masses"]:
+            m[key], m[size] = round(m[key] * f, 2), round(m[size] * f, 2)
+    return g
+
+
+def _scale_storeys(key: str, f: float) -> Mutation:
+    def g(s: dict) -> None:
+        s[key] = round(s[key] * f, 2)
+    return g
+
+
+def footprint_candidates(spec: dict, step: float) -> list[tuple[str, dict]]:
+    """Small changes to the massing's proportions, by a relative step (e.g. 0.08 = 8%):
+    each edge of each footprint in or out, the whole plan wider/narrower or deeper/shallower, and
+    the ground-floor and upper storey heights (by half the step).
+
+    The planner's wings are often too shallow and its blocks too narrow or off-centre; left in, the
+    roof search picks roofs that fill those gaps. Moving one edge at a time lets a wing grow towards
+    the front without moving its back, which width/depth/position changes could not do in one step."""
+    out = []
+    for i, m in enumerate(spec["masses"]):
+        for edge in ("left", "right", "front", "back"):
+            size = m["width"] if edge in ("left", "right") else m["depth"]
+            for sgn, word in ((1, "out"), (-1, "in")):
+                d = round(sgn * step * size, 2)
+                cand = _apply(spec, [_move_edge(i, edge, d)])
+                if cand is not None:
+                    out.append((f"mass {i} ({m['name']}) {edge} edge {word} {abs(d):.2f} m", cand))
+    for axis, word in (("x", "width"), ("y", "depth")):
+        for sgn in (1, -1):
+            cand = _apply(spec, [_scale_plan(axis, 1 + sgn * step)])
+            if cand is not None:
+                out.append((f"whole plan {word} x {1 + sgn * step:.2f}", cand))
+    for key in ("ground_floor_height", "floor_height"):
+        for sgn in (1, -1):
+            cand = _apply(spec, [_scale_storeys(key, 1 + sgn * step / 2)])
+            if cand is not None:
+                out.append((f"{key.replace('_', ' ')} x {1 + sgn * step / 2:.2f}", cand))
+    return out
+
+
 def roof_height_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
     m = spec["masses"][i]
     cur = m["roof"]

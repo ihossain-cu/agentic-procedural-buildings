@@ -36,7 +36,8 @@ async def run(args) -> None:
     settings = AgentSettings(max_massing_iterations=args.massing_iterations,
                              max_detail_iterations=args.detail_iterations, score_threshold=args.threshold,
                              roof_search=not args.no_search, feature_search=not args.no_search,
-                             fallback_to_last_valid=not args.no_fallback)
+                             fallback_to_last_valid=not args.no_fallback, roof_score=args.roof_score,
+                             footprint_search=args.footprint_search)
     rows = []
     tid_layout = {}
     layouts_file = targets_dir / "layouts.json"
@@ -99,7 +100,7 @@ async def run(args) -> None:
     summary = f"""# Evaluation summary
 
 Targets: {len(rows)} ({len(ok)} completed, {len(rows) - len(ok)} errors)
-Model: {llm.model_name}; iterations {args.massing_iterations} massing + {args.detail_iterations} detail; search {'off' if args.no_search else 'on'}; fallback {'off' if args.no_fallback else 'on'}; threshold {args.threshold}; views {args.views}
+Model: {llm.model_name}; iterations {args.massing_iterations} massing + {args.detail_iterations} detail; search {'off' if args.no_search else 'on'}; fallback {'off' if args.no_fallback else 'on'}; roof score {args.roof_score}; footprint search {'on' if args.footprint_search else 'off'}; threshold {args.threshold}; views {args.views}
 
 | Metric | Value |
 |---|---|
@@ -150,6 +151,10 @@ def main() -> None:
     p.add_argument("--no-search", action="store_true", help="skip the render-and-test roof and feature search")
     p.add_argument("--no-fallback", action="store_true",
                    help="fail the run instead of keeping the last valid spec when the LLM gives no valid spec")
+    p.add_argument("--roof-score", choices=["region", "whole"], default="region",
+                   help="roof search scores each roof where it can appear (region) or on the whole image")
+    p.add_argument("--footprint-search", action="store_true",
+                   help="refine footprints and storey heights before the roof search (off by default)")
     p.add_argument("--threshold", type=float, default=0.95)
     p.add_argument("--limit", type=int, default=None)
     load_dotenv()

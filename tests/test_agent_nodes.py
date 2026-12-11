@@ -294,8 +294,10 @@ def test_roof_search_and_feature_search_fix_what_the_llm_got_wrong(runner):
         MassingPlan(rationale="", building=layout()),      # flat tower roof: wrong
         DetailPlan(rationale="", details=details()),       # no balconies, no cornice: wrong
     ])
-    state = run_agent(runner, llm, AgentSettings(max_massing_iterations=1, score_threshold=0.99), None,
-                      {"target_images": target, "export_name": "x"})
+    # FakeRunner does not frame its images like the real cameras, so the roof region (pba.camera) does
+    # not line up with its roofs; the region score is tested on the real mesh in test_search_real_geometry.
+    state = run_agent(runner, llm, AgentSettings(max_massing_iterations=1, score_threshold=0.99, roof_score="whole"),
+                      None, {"target_images": target, "export_name": "x"})
     best = state["best"]["spec"]
     assert best["masses"][1]["roof"]["type"] == "hip"
     assert best["details"][1]["has_balconies"] and best["details"][0]["facade"]["cornice"]

@@ -55,7 +55,10 @@ from .prompts import (
 from .search import (
     combine,
     feature_candidates,
+    flat_roofs,
+    footprint_candidates,
     mirrored_wing_candidates,
+    u_plan_candidates,
     roof_attachment_candidates,
     roof_height_candidates,
     roof_key,
@@ -89,7 +92,15 @@ class AgentSettings:
     roof_attachments: bool = True    # score roof shapes with chimneys / rooftop units as well
     wing_search: bool = True         # before the roof search: try mirroring a lone off-centre wing
     wing_min_gain: float = 0.01      # score gain needed to add a mirrored wing
+    u_plan_search: bool = True       # ...and rebuilding 2-3 side-by-side ground masses as a U plan
+    u_plan_min_gain: float = 0.005   # score gain needed to rebuild as a U plan
+    footprint_search: bool = False   # before the roof search: refine edges, plan scale and storey heights
+                                     # (off: offline on the quick-run massing it fixed t002 but broke t001/t003, ~2.5x renders)
+    footprint_steps: tuple = (0.16, 0.08, 0.04)   # relative step sizes, coarse to fine
+    footprint_max_moves: int = 6     # accepted moves per step size
+    footprint_min_gain: float = 0.002  # silhouette IoU gain needed to accept a move
     roof_colour_weight: float = 4.0  # roof search score = IoU - weight x detail_error (0 = IoU only)
+    roof_score: str = "region"       # "region": score each roof where it can appear; "whole": the whole image
     max_repairs: int = 3
     fallback_to_last_valid: bool = True  # keep the last valid spec instead of failing the run
     resolution: int = 512
@@ -427,8 +438,17 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
         # Score = silhouette IoU - roof_colour_weight x detail_error. IoU alone cannot see a roof that
         # lies inside another mass's outline (a wing's roof in front of a taller main body); the colour
         # term sees roof-coloured against wall-coloured pixels there. Both are averaged over the views.
+        # With roof_score="region" both terms are measured only where mass i's roof can appear
+        # (camera.roof_region_mask), so footprint and wall errors elsewhere do not pick the roof.
+        region = settings.roof_score == "region"
+
         def rs(r: dict) -> float:
+            if region and "roof_iou" in r:
+                return r["roof_iou"] - settings.roof_colour_weight * r["roof_detail_error"]
             return r["iou"] - settings.roof_colour_weight * r["detail_error"]
+
+        def kw(i: int) -> dict:
+            return {"roof_region_mass": i} if region else {}
 
         # The massing spec has blank details, so rendering it with massing_only=False only adds the
         # chimneys and rooftop units the search puts on while scoring; they are removed at the end.
@@ -436,25 +456,53 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
         work, notes, tried, changes = start, [], 0, 0
         # 0) a U plan's second wing, which the front outline does not show
         if settings.wing_search and "three_quarter" in targets:   # the front view cannot show it
-            wc = mirrored_wing_candidates(work)
+            # each candidate with the score gain it needs: a mirrored wing, or the whole plan rebuilt as a U
+            wc = [(label, c, settings.wing_min_gain) for label, c in mirrored_wing_candidates(work)]
+            if settings.u_plan_search:
+                wc += [(label, c, settings.u_plan_min_gain) for label, c in u_plan_candidates(work)]
             if wc:
-                res = await _score_all([work] + [c for _, c in wc], targets)
+                res = await _score_all([work] + [c for _, c, _ in wc], targets)
                 tried += len(wc) + 1
                 if res[0].get("ok"):
                     here = rs(res[0])
-                    scored = [(rs(r), label, c) for (label, c), r in zip(wc, res[1:]) if r.get("ok")]
+                    scored = [(rs(r) - gain, rs(r), label, c) for (label, c, gain), r in zip(wc, res[1:]) if r.get("ok")]
                     if scored:
-                        sc, label, c = max(scored, key=lambda t: t[0])
-                        if sc > here + settings.wing_min_gain:
+                        margin, sc, label, c = max(scored, key=lambda t: t[0])
+                        if margin > here:
                             notes.append(f"wing search: {label} (roof score {here:.3f} -> {sc:.3f})")
                             work, changes = c, changes + 1
+        # 0b) footprint and storey proportions, scored on silhouettes with every roof flat, so that no
+        # roof can stand in for a missing wall. If anything moves, the roof search starts from flat roofs.
+        if settings.footprint_search:
+            flat = flat_roofs(work)
+            r0 = (await _score_all([flat], targets, massing_only=True))[0]
+            tried += 1
+            if r0.get("ok"):
+                cur, moved = r0["iou"], False
+                for step in settings.footprint_steps:
+                    for _ in range(settings.footprint_max_moves):
+                        fc = footprint_candidates(flat, step)
+                        if not fc:
+                            break
+                        res = await _score_all([c for _, c in fc], targets, massing_only=True)
+                        tried += len(fc)
+                        scored = [(r["iou"], label, c) for (label, c), r in zip(fc, res) if r.get("ok")]
+                        if not scored:
+                            break
+                        sc, label, c = max(scored, key=lambda t: t[0])
+                        if sc <= cur + settings.footprint_min_gain:
+                            break
+                        notes.append(f"footprint search: {label} (silhouette IoU {cur:.3f} -> {sc:.3f})")
+                        flat, cur, moved, changes = c, sc, True, changes + 1
+                if moved:
+                    work = flat
         for _sweep in range(settings.roof_sweeps):
             changed = False
             for i in visible_roof_masses(work):
                 # 1) every shape at a ladder of heights, without attachments
                 bare = _without_attachments(work, i)
                 cands = [("current roof", bare)] + roof_type_candidates(bare, i)
-                res = await _score_all([c for _, c in cands], targets)
+                res = await _score_all([c for _, c in cands], targets, **kw(i))
                 tried += len(cands)
                 shapes: dict[str, tuple[float, str, dict]] = {}   # roof shape -> best (iou, label, spec)
                 for (label, cand), r in zip(cands, res):
@@ -465,7 +513,7 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                 if settings.roof_attachments:
                     att = [(k, lab, c) for k, (_, _, base) in shapes.items()
                            for lab, c in roof_attachment_candidates(base, i)]
-                    res = await _score_all([c for _, _, c in att], targets)
+                    res = await _score_all([c for _, _, c in att], targets, **kw(i))
                     tried += len(att)
                     for (k, lab, c), r in zip(att, res):
                         if r.get("ok") and rs(r) > shapes[k][0]:
@@ -485,7 +533,7 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                     hc = roof_height_candidates(work, i)
                     if not hc:
                         break
-                    res = await _score_all([c for _, c in hc], targets)
+                    res = await _score_all([c for _, c in hc], targets, **kw(i))
                     tried += len(hc)
                     scored = [(rs(r), label, c) for (label, c), r in zip(hc, res) if r.get("ok")]
                     if not scored:
