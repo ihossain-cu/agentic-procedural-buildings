@@ -95,7 +95,23 @@ What was wrong, and what changed:
 - **Windows.** The window search compared only the number of windows per row. When a wing hides part of the main facade, 10 and 11 windows can both leave 7 visible, and a wrong wing count could be balanced by a wrong main count. Rows are now compared by window positions as well (`measure.layout_distance`), and all masses are searched twice.
 - **U plans.** Before the roof search, a lone off-centre wing is mirrored across the main body and kept if the score improves by more than 0.01. This needs the three-quarter target: in the front view a second identical wing changes nothing.
 
-Cost: the roof search now renders about 175 candidates per building (singles 96, L/T 230, U 340) instead of about 25. This has not been timed in Blender yet. The quick benchmark (`eval.run_eval --limit 6`) still has to be run with Blender and the LLM before these numbers go in the results table above.
+Cost: the roof search now renders about 175 candidates per building (singles 96, L/T 230, U 340) instead of about 25. In Blender (Workbench, 512 px) it takes 57 s per building on average: 15–18 s for single blocks and podium towers, 65–105 s for L, T, U and setback plans. That is most of the rise in time per building from about 84 s to about 141 s.
+
+### Roof search scored where each roof can appear (version 6)
+
+The quick benchmark of version 5 (`eval.run_eval --limit 6`, Blender, `gpt-5.6-luna`) found roof types correct on only 2 of 6 buildings. Started from the true massing the search was right, so the cause was the massing it is given. The planner's wings are often too shallow (t001: 6 m deep instead of 14.1 m) and its main blocks too narrow or off-centre. The roof score compared whole images, so the roof that best filled those gaps won: a tall hip on a shallow wing, a gable on a podium.
+
+The roof search now compares each candidate only inside the region where that mass's roof can appear: the box over its footprint (plus overhang), from 0.5 m below its wall top to above the tallest roof searched, projected with the render cameras (`pba/camera.py`, the Blender cameras in pure Python). `AgentSettings.roof_score = "whole"` (or `eval.run_eval --roof-score whole`) restores the old score.
+
+| Roof search, all roofs correct | Whole image | Roof region |
+|---|---|---|
+| True massing, every roof flat at the start (24 benchmark buildings, test renderer against the Blender targets) | 21/24 | 23/24 |
+| LLM massing from the version 5 quick run (6 buildings, same setup) | 2/6 | 3/6 |
+| Quick benchmark in Blender with the LLM (6 buildings) | 2/6 (v5) | 4/6 (v6) |
+
+Quick benchmark, version 5 → 6: massing IoU 0.936 → 0.933, mass count 83% → 83%, main-mass windows per floor 50% → 67%, feature accuracy 0.69 → 0.79, 141 s per building in both. Six buildings and one LLM run each are a small sample: of the two extra correct roofs, t002 (mansard wing) comes from the region score, while t005 is correct because the planner stacked the setback tiers this time. Still wrong: t001, where the planner's wing is 5.5 m deep against 14.1 m and the search keeps a hip on it instead of a mansard, and t003, the U plan whose second wing is lost because the main block is drawn 3 m off-centre, so mirroring across it puts the wing outside the building. Both need the massing fixed first; see the footprint-search note below.
+
+A prototype footprint search (moving each mass edge, the whole building's scale and the storey heights, scored by silhouette IoU) raised the massing IoU of all six quick-run buildings (t001 0.81 → 0.93) but on its own did not make roof types more reliable; with the region score it reached 4 of 6 offline. It is not in the agent yet.
 
 ## Quick start
 
