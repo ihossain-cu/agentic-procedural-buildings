@@ -117,6 +117,8 @@ Model: {llm.model_name}; iterations {args.massing_iterations} massing + {args.de
 | Mean image score, after detail critic | {mean('final_score')} |
 | Main-mass windows per floor exact | {pct('main_windows_correct')} |
 | Mean feature accuracy (8 detail features) | {mean('feature_accuracy')} |
+| Building type correct (house / townhouse / mall / generic) | {pct('building_type_correct')} |
+| Mean building-type feature accuracy (10 features) | {mean('type_feature_accuracy')} |
 | **Cost** | |
 | Mean massing / detail iterations | {mean('massing_iterations')} / {mean('detail_iterations')} |
 | Mean self-repairs per run | {mean('self_repairs')} |

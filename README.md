@@ -151,7 +151,47 @@ The four examples are in `pba/smoke.py` (`TYPE_EXAMPLES`):
 
 For comparison, the 200 sampled buildings average 1,343 faces (maximum 4,356) and 0.8 ms each. That is unchanged from before.
 
-**Agents.** The prompts now describe the new fields, and the detail planner's schema includes them. The searches do not yet toggle them, and `FEATURES` (the 8 benchmark features) is unchanged, so benchmark feature accuracy stays comparable. The benchmark targets do not use the new fields, so the numbers above still stand. The quick benchmark has not been re-run for this change: it needs Blender and an LLM key, and neither was available. Samplers for the three building types, and search over the new fields, come next.
+**Agents.** The prompts now describe the new fields, and the detail planner's schema includes them. The benchmark targets do not use the new fields, so the numbers above still stand. The quick benchmark has not been re-run for this change: it needs Blender and an LLM key, and neither was available.
+
+### Building-type samplers and type-aware search (version 9)
+
+![Four random samples of each building type](docs/building_type_samples.png)
+
+*Seeds 0–3 of each type, rendered with the numpy stand-in renderer.*
+
+- **`building_type`** (`generic`, `house`, `townhouse`, `mall`) is a new massing field. It is a label only and changes no geometry. The massing planner is asked to set it.
+- **Samplers** live in `pba/typologies.py` (`sample_typology(rng, kind)`, also reachable through `sample_spec(rng, kind)`):
+  - `house`: 1–2 storeys, gable or hip roof. It sometimes has a garage or side wing, and may get a porch, steps, a bay window, a chimney, or dormers on a single storey.
+  - `townhouse_row`: 3–8 units in one mass, with party walls, stoops, bays, dormers and chimneys.
+  - `strip_mall`: 4–10 shops with a sign band and usually a canopy, and half the time an anchor store.
+  - `plaza_mall`: a U of shop wings, with the side wings facing the courtyard, and usually a glazed entrance block.
+
+  A random `sample_spec(rng)` still draws only from the six old layouts, so older seeds give the same buildings (tested by mesh hash). Validity on the first try, over 400 draws: house 89%, townhouse row 70%, strip mall 100%, plaza mall 100%. Rejected draws are redrawn.
+
+  | Type | Mean faces (100 seeds) | Max faces |
+  |---|---|---|
+  | house | 194 | 334 |
+  | townhouse row | 731 | 1,554 |
+  | strip mall | 355 | 594 |
+  | plaza mall | 841 | 1,218 |
+- **Search.** Once the planner names a type, the feature search also tries that type's details:
+  - houses and townhouses: porch, front steps and bay windows; a garage door on one-storey wings without a door; party walls for townhouses
+  - malls: canopy, sign band and glazed front
+  - townhouses and malls: one unit more or fewer, keeping each unit's windows
+
+  The window-count search now steps by whole units. A `generic` building gets exactly the old candidates (tested), so the benchmark is searched as before.
+- **Evaluation.** `param_report` adds `building_type_correct` and `type_feature_accuracy` (10 type features, `FEATURES_EXT`), which `eval.run_eval` reports in two new rows. `FEATURES` is unchanged. `python -m eval.make_targets --layouts house,townhouse_row,strip_mall,plaza_mall` makes a building-type benchmark.
+
+**Window detector on the new types** (`python -m eval.check_type_windows 12`). This renders 12 samples of each type front-on with the stand-in renderer, with and without porches, steps, bays, garage doors, canopies, sign bands and glazed fronts:
+
+| Type | Rows found equal to the plain version | Rows and counts per row equal | Rows = tallest storey count (plain) |
+|---|---|---|---|
+| house | 11/12 | 8/12 | 10/12 (11/12) |
+| townhouse row | 12/12 | 7/12 | 12/12 (12/12) |
+| strip mall | 12/12 | 6/12 | 12/12 (12/12) |
+| plaza mall | 7/12 | 3/12 | 8/12 (10/12) |
+
+Storeys are still counted on houses, townhouse rows and strip malls. Windows per row are not: bay windows add panels, and shop windows merge under a canopy. On plaza malls the glazed entrance block costs 2 of 12 storey counts. So the window-count search is less reliable on these types, and a benchmark of them (not yet run) should be read with that in mind.
 
 **Limitations.** Masses are still rectangles, at most 60 × 40 m each and 100 m overall. That fits a neighbourhood shopping plaza but not a regional enclosed mall. Bay windows are on ground masses only, and only on the front of their mass. The window detector has not been tested on porches and canopies, which hide part of the ground floor.
 
@@ -230,7 +270,7 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 175 unit tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 189 unit tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 

@@ -275,15 +275,18 @@ def roof_height_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
 def window_count_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
     """windows_per_floor +-1 and +-2. The planner often counts only the windows it can see, and a wing
     in front hides part of a facade; rendering the alternatives settles the real count."""
-    m, f = spec["masses"][i], spec["details"][i]["facade"]
+    m, d = spec["masses"][i], spec["details"][i]
+    f = d["facade"]
     n, ww = f["windows_per_floor"], f["window_width"]
     if n == 0:
         return []
+    u = d.get("units", 1)                    # with units, every unit keeps the same windows: step by whole units
+    along = m["width"] if d.get("facade_side", "front") == "front" else m["depth"]
     out = []
-    for k in (n - 2, n - 1, n + 1, n + 2):
+    for k in (n - 2 * u, n - u, n + u, n + 2 * u):
         if k < 1:
             continue
-        new_ww = round(min(ww, 0.85 * m["width"] / k - 0.02), 2)  # shrink windows only if they would not fit
+        new_ww = round(min(ww, 0.85 * along / k - 0.02), 2)  # shrink windows only if they would not fit
 
         def mut(s, k=k, new_ww=new_ww):
             s["details"][i]["facade"]["windows_per_floor"] = k
@@ -326,6 +329,51 @@ def feature_toggles(spec: dict, i: int) -> list[tuple[str, Mutation]]:
     out.append(count("chimneys", 1))
     if m["roof"]["type"] == "flat" and not has_child:
         out.append(count("rooftop_units", 2))
+    if ground:
+        out += type_toggles(spec, i)
+    return out
+
+
+def type_toggles(spec: dict, i: int) -> list[tuple[str, Mutation]]:
+    """On/off alternatives for the building-type details. Offered only once the planner has named a
+    building_type, so generic buildings (and the benchmark) are searched exactly as before."""
+    btype = spec.get("building_type", "generic")
+    m, d = spec["masses"][i], spec["details"][i]
+    f = d["facade"]
+    name = f"mass {i} ({m['name']})"
+    out: list[tuple[str, Mutation]] = []
+
+    def detail(key: str, on_value, off_value) -> None:
+        on = not d.get(key)
+        new = on_value if on else off_value
+        out.append((f"{name} {key} {'on' if on else 'off'}", lambda s: s["details"][i].__setitem__(key, new)))
+
+    def flag(key: str) -> None:
+        new = not f.get(key, False)
+        out.append((f"{name} {key} {'on' if new else 'off'}", lambda s: s["details"][i]["facade"].__setitem__(key, new)))
+
+    if btype in ("house", "townhouse") and d.get("has_door"):
+        detail("porch", {"depth": 2.2, "width_fraction": 0.5, "posts": 2}, None)
+        detail("front_steps", 3 if btype == "townhouse" else 2, 0)
+        if f["windows_per_floor"] and not f["storefront"]:
+            detail("bay_windows", 1, 0)
+    if btype == "house" and not d.get("has_door") and m["num_floors"] == 1:
+        detail("garage_door", True, False)
+    if btype == "townhouse":
+        detail("party_walls", True, False)
+    if btype == "mall":
+        flag("canopy")
+        if f["storefront"]:
+            flag("sign_band")
+        flag("curtain_wall")
+    if btype in ("townhouse", "mall") and f["windows_per_floor"]:
+        u, per = d.get("units", 1), f["windows_per_floor"] // max(1, d.get("units", 1))
+        for k in (u - 1, u + 1):
+            if k >= 1:
+                def mut(s, k=k):
+                    s["details"][i]["units"] = k
+                    s["details"][i]["facade"]["windows_per_floor"] = per * k
+                out.append((f"{name} units {u} -> {k}", mut))
     return out
 
 
