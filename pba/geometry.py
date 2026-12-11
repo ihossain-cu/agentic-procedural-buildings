@@ -61,6 +61,13 @@ class Geometry:
         self.parts += 1
         self.part_ranges.append((base, len(self.verts), f0, len(self.faces)))
 
+    def prism(self, name, outline, z0, z1, mat):
+        """A vertical prism over a convex outline [(x, y), ...] (bay windows, slanted panels)."""
+        n = len(outline)
+        verts = [(x, y, z0) for x, y in outline] + [(x, y, z1) for x, y in outline]
+        faces = [tuple(range(n)), tuple(range(n, 2 * n))] + [(k, (k + 1) % n, n + (k + 1) % n, n + k) for k in range(n)]
+        self.poly(name, verts, faces, mat)
+
     def poly(self, name, verts, faces, mat):
         """A closed convex polyhedron (roofs). Faces are re-wound so normals point outward."""
         n = len(verts)
@@ -106,6 +113,89 @@ def centers(length, n, start=None):
     return [start + (j + 0.5) * length / n for j in range(n)]
 
 
+# --------------------------------------------------------------- front plan
+STEP_RISE, STEP_TREAD = 0.17, 0.3
+BAY_PROJECT = 0.6             # how far a bay window stands out from the wall (m); its sides are at 45 degrees
+GARAGE_HEIGHT = 2.4
+
+
+def bay_width(ww):
+    """Width of a bay window at the wall, for windows ww wide (front face ww + 0.3, 45-degree sides)."""
+    return ww + 0.3 + 2 * BAY_PROJECT
+
+
+def front_plan(cx, w, units=1, n=0, ww=1.2, has_door=False, door_w=1.6, door_pos="centre",
+               garage=False, porch_frac=None, bays=0):
+    """Where doors, garage doors, porches and bay windows go along a mass's front, unit by unit.
+
+    Shared by the validator (pba/spec.py), which reports the errors, and by build_mass, which uses
+    the positions. Returns (plan, errors); all x values are in the building's local frame."""
+    errs = []
+    uw = w / units
+    ucs = [cx] if units == 1 else [cx - w / 2 + (j + 0.5) * uw for j in range(units)]
+    k = n // units if n else 0
+    gw = min(5.0, 0.6 * uw)
+    doors, garages, porches, bay_xs, cols = [], [], [], [], []
+    off = 0.0
+    if has_door and door_pos != "centre":
+        off = uw / 2 - door_w / 2 - 0.5
+        if off < door_w / 2:
+            errs.append(f"each unit is only {uw:.1f} m wide, too narrow for a door at the {door_pos}; use door_position "
+                        f"'centre', fewer units or a narrower door")
+        off = max(off, 0.0) * (-1 if door_pos == "left" else 1)
+    g_off = None
+    if garage:
+        if has_door and door_pos == "centre":
+            errs.append("a garage_door beside the door needs door_position 'left' or 'right' (the garage takes the other side)")
+        g_off = 0.0 if not has_door else (uw / 2 - gw / 2 - 0.4) * (1 if off < 0 else -1)
+        if has_door and abs(g_off - off) < door_w / 2 + gw / 2 + 0.3:
+            errs.append(f"each unit ({uw:.1f} m) is too narrow for a door and a {gw:.1f} m garage door side by side; "
+                        f"use fewer units or a wider mass")
+    for uc in ucs:
+        if has_door:
+            doors.append(uc + off if off else uc)
+        if g_off is not None:
+            garages.append(uc + g_off)
+        if porch_frac is not None and has_door:
+            lo, hi = uc - uw / 2 + 0.1, uc + uw / 2 - 0.1       # centred on the door, kept inside the unit
+            pw = min(porch_frac * uw, hi - lo)
+            a = min(max(uc + off - pw / 2, lo), hi - pw)
+            porches.append((a, a + pw))
+        if k:
+            xs = [uc + u for u in centers(uw, k)]
+            cols += xs
+            if bays:
+                def clear(x, uc=uc):
+                    half = bay_width(ww) / 2 + 0.2
+                    return (abs(x - uc) + bay_width(ww) / 2 <= uw / 2 - 0.1
+                            and all(abs(x - d) >= half + door_w / 2 for d in doors[-1:])
+                            and all(abs(x - g) >= half + gw / 2 for g in garages[-1:])
+                            and all(x + half <= a or x - half >= c for a, c in porches[-1:]))
+                free = sorted((x for x in xs if clear(x)), key=lambda x: (-abs(x - (doors[-1] if doors else uc)), x))
+                bay_xs += sorted(free[:bays])
+                if len(free) < bays and not any("bay_windows <=" in e for e in errs):
+                    errs.append(f"only {len(free)} window column(s) in each unit are clear of the door, garage and porch, "
+                                f"so set bay_windows <= {len(free)}")
+    if bays and k and uw / k < (bay_width(ww) + ww) / 2 + 0.2:
+        errs.append(f"bay windows {bay_width(ww):.1f} m wide do not fit between window columns {uw / k:.1f} m apart; "
+                    f"use fewer windows_per_floor or narrower windows")
+    return {"unit_width": uw, "unit_centres": ucs, "doors": doors, "garages": garages, "garage_width": gw,
+            "porches": porches, "bays": bay_xs}, errs
+
+
+def ground_front_levels(gfh, door_h, steps, porch, storefront, sign_band, canopy):
+    """Heights (above the ground floor's base) of the raised floor, door top, shop-window top, canopy and sign band."""
+    rise = steps * STEP_RISE
+    door_base = rise if steps else (0.15 if porch else 0.0)
+    door_top = door_base + door_h
+    glass_top = gfh - (1.3 if sign_band else 0.5)
+    under = max(glass_top if storefront else 0.0, door_top) + 0.05
+    canopy_z = (under, under + 0.25) if canopy else None
+    band = (under + (0.25 if canopy else 0.0), gfh - 0.1) if sign_band else None
+    return {"rise": rise, "door_base": door_base, "door_top": door_top, "glass_top": glass_top,
+            "canopy": canopy_z, "band": band}
+
+
 # ------------------------------------------------------------------ one mass
 def build_mass(b, m, stats):
     i, cx, cy, w, d = m["index"], m["x"], m["y"], m["width"], m["depth"]
@@ -113,33 +203,50 @@ def build_mass(b, m, stats):
     f = m["facade"]
     n, ww, wh, sill = f["windows_per_floor"], f["window_width"], f["window_height"], f["window_sill_height"]
     front, back = cy - d / 2, cy + d / 2
+    units = m.get("units", 1)
+    porch = m.get("porch")
+    plan, _ = front_plan(cx, w, units, n, ww, m["has_door"], m["door_width"], m.get("door_position", "centre"),
+                         m.get("garage_door", False), porch["width_fraction"] if porch else None, m.get("bay_windows", 0))
+    lv = ground_front_levels(m["floor_heights"][0], m["door_height"], m.get("front_steps", 0), porch is not None,
+                             f["storefront"], f.get("sign_band", False), f.get("canopy", False))
+    curtain = f.get("curtain_wall", False)
+    bay_floors = (len(m["floor_heights"]) if m.get("bay_full_height") else 1) if plan["bays"] else 0
 
     b.box(f"m{i}_body", (cx, cy, (z0 + top) / 2), (w, d, top - z0), "wall")
 
-    door_half = m["door_width"] / 2 + 0.3 if m["has_door"] else -1.0
-    xs = [cx + u for u in centers(w, n)] if n else []
+    door_half = m["door_width"] / 2 + 0.3
+    gar_half = plan["garage_width"] / 2 + 0.3
+    if units == 1:
+        xs = [cx + u for u in centers(w, n)] if n else []
+    else:
+        xs = [uc + u for uc in plan["unit_centres"] for u in centers(plan["unit_width"], n // units)] if n else []
     ys = [cy + v for v in centers(d, m["side_windows"])] if n else []
 
     for k, (zb, fh) in enumerate(zip(m["floor_bottoms"], m["floor_heights"])):
         zc = zb + sill + wh / 2
         shop = k == 0 and m["is_ground"] and f["storefront"]
+        glazed = curtain and not shop
+        if glazed:
+            build_curtain_floor(b, m, plan, k, zb, fh, stats)
         for x in xs:
-            on_door = k == 0 and m["is_ground"] and abs(x - cx) - ww / 2 < door_half
+            on_door = k == 0 and m["is_ground"] and (any(abs(x - dx) - ww / 2 < door_half for dx in plan["doors"])
+                                                     or any(abs(x - gx) - ww / 2 < gar_half for gx in plan["garages"]))
+            on_bay = k < bay_floors and any(abs(x - bx) < 1e-6 for bx in plan["bays"])
             if shop:
-                gw, gh = 0.85 * w / n, fh - 0.9
-                # cut the shop window around the door instead of dropping it
+                gw, gh = 0.85 * w / n, (lv["glass_top"] - 0.4 if f.get("sign_band") else fh - 0.9)
+                # cut the shop window around the doors instead of dropping it
                 pieces = [(x - gw / 2, x + gw / 2)]
-                if door_half > 0:
-                    lo, hi = cx - door_half, cx + door_half
+                for dx in plan["doors"]:
+                    lo, hi = dx - door_half, dx + door_half
                     pieces = [(a, min(c, lo)) for a, c in pieces if a < lo] + [(max(a, hi), c) for a, c in pieces if c > hi]
                 for a, c in pieces:
                     if c - a >= 0.6:
                         b.box(f"m{i}_shop_{a:.2f}", ((a + c) / 2, front - PROTRUDE, 0.4 + gh / 2 + zb), (c - a, 0.1, gh), "window")
                         stats["windows"] += 1
-            elif not on_door:
+            elif not on_door and not on_bay and not glazed:
                 b.box(f"m{i}_wf_{k}_{x:.2f}", (x, front - PROTRUDE, zc), (ww, 0.1, wh), "window")
                 stats["windows"] += 1
-            if k > 0 and m["has_balconies"]:
+            if k > 0 and m["has_balconies"] and not on_bay:
                 bd, bw = m["balcony_depth"], ww + 0.4
                 rz = zb + 0.15 + 0.45
                 b.box(f"m{i}_balc_{k}_{x:.2f}", (x, front - bd / 2, zb + 0.075), (bw, bd, 0.15), "wall")
@@ -155,9 +262,18 @@ def build_mass(b, m, stats):
                 b.box(f"m{i}_ws_{k}_{s}_{y:.2f}", (cx + s * (w / 2 + PROTRUDE), y, zc), (0.1, ww, wh), "window")
                 stats["windows"] += 1
 
-    if m["has_door"]:
-        dh = m["door_height"]
-        b.box(f"m{i}_door", (cx, front - PROTRUDE - 0.01, dh / 2), (m["door_width"], 0.12, dh), "door")
+    dh = m["door_height"]
+    for j, dx in enumerate(plan["doors"]):
+        name = f"m{i}_door" if j == 0 else f"m{i}_door_{j}"
+        b.box(name, (dx, front - PROTRUDE - 0.01, lv["door_base"] + dh / 2), (m["door_width"], 0.12, dh), "door")
+    for j, gx in enumerate(plan["garages"]):
+        gh = min(GARAGE_HEIGHT, m["floor_heights"][0] - 0.4)
+        b.box(f"m{i}_garage_{j}", (gx, front - PROTRUDE - 0.01, gh / 2), (plan["garage_width"], 0.12, gh), "door")
+        stats["garage_doors"] = stats.get("garage_doors", 0) + 1
+    if m["is_ground"]:
+        build_entrances(b, m, plan, lv, stats)
+    for j, bx in enumerate(plan["bays"]):
+        build_bay(b, m, bx, j, bay_floors, stats)
 
     # facade articulation
     if f["floor_bands"]:
@@ -168,13 +284,108 @@ def build_mass(b, m, stats):
             x = cx - w / 2 + k * w / n
             for yface, s in ((front, -1), (back, 1)):
                 zb = z0
-                if s == -1 and m["has_door"] and abs(x - cx) < m["door_width"] / 2 + 0.2:
-                    zb = m["door_height"] + 0.3  # start above the door instead of crossing it
+                if s == -1 and any(abs(x - dx) < m["door_width"] / 2 + 0.2 for dx in plan["doors"]):
+                    zb = lv["door_top"] + 0.3  # start above the door instead of crossing it
                 b.box(f"m{i}_pil_{k}_{s}", (x, yface + s * 0.06, (zb + top) / 2), (0.4, 0.12, top - zb), "trim")
+    if units > 1:   # the line between neighbouring units, front and back
+        for j in range(1, units):
+            x = cx - w / 2 + j * plan["unit_width"]
+            for yface, s in ((front, -1), (back, 1)):
+                b.box(f"m{i}_unit_{j}_{s}", (x, yface + s * 0.05, (z0 + top) / 2), (0.25, 0.1, top - z0), "trim")
+    if lv["band"] and m["is_ground"] and f["storefront"]:
+        za, zt = (z0 + v for v in lv["band"])
+        b.box(f"m{i}_sign", (cx, front - 0.08, (za + zt) / 2), (w, 0.16, zt - za), "trim")
+    if lv["canopy"] and m["is_ground"]:
+        za, zt = (z0 + v for v in lv["canopy"])
+        cd = min(3.0, max(1.5, 0.15 * d))
+        b.box(f"m{i}_canopy", (cx, front - cd / 2, (za + zt) / 2), (w, cd, zt - za), "trim")
+        stats["canopies"] = stats.get("canopies", 0) + 1
     if f["cornice"]:
         b.box(f"m{i}_cornice", (cx, cy, top - 0.175), (w + 0.5, d + 0.5, 0.35), "trim")
 
     build_roof(b, m, stats)
+
+
+def build_curtain_floor(b, m, plan, k, zb, fh, stats):
+    """One storey of a glazed front: a glass panel per unit, framed by the wall, with mullions."""
+    i, cy, d = m["index"], m["y"], m["depth"]
+    front = cy - d / 2
+    uw = plan["unit_width"]
+    for j, uc in enumerate(plan["unit_centres"]):
+        pw = uw - 0.6
+        b.box(f"m{i}_cw_{k}_{j}", (uc, front - PROTRUDE, zb + fh / 2), (pw, 0.1, fh - 0.4), "window")
+        stats["windows"] += 1
+        nm = max(1, round(pw / 1.8))
+        for q in range(1, nm):
+            x = uc - pw / 2 + q * pw / nm
+            b.box(f"m{i}_mul_{k}_{j}_{q}", (x, front - PROTRUDE - 0.06, zb + fh / 2), (0.1, 0.06, fh - 0.4), "trim")
+
+
+def build_entrances(b, m, plan, lv, stats):
+    """Porches and front steps in front of each door."""
+    i, cy, d = m["index"], m["y"], m["depth"]
+    front = cy - d / 2
+    porch, rise, nst = m.get("porch"), lv["rise"], m.get("front_steps", 0)
+    for j, dx in enumerate(plan["doors"]):
+        if porch:
+            a, c = plan["porches"][j]
+            pd, deck = porch["depth"], lv["door_base"]
+            b.box(f"m{i}_porch_{j}", ((a + c) / 2, front - pd / 2, deck / 2), (c - a, pd, deck), "trim")
+            z_hi = m["floor_heights"][0] - 0.1
+            drop = max(0.0, min(0.2 * pd, z_hi - lv["door_top"] - 0.35))
+            z_lo, t = z_hi - drop, 0.15
+            y_out = front - pd - 0.2
+            verts = [(a - 0.1, y_out, z_lo), (c + 0.1, y_out, z_lo), (c + 0.1, front, z_hi), (a - 0.1, front, z_hi),
+                     (a - 0.1, y_out, z_lo + t), (c + 0.1, y_out, z_lo + t), (c + 0.1, front, z_hi + t), (a - 0.1, front, z_hi + t)]
+            b.poly(f"m{i}_porch_roof_{j}", verts, _BOX_FACES, "roof")
+            npost = porch["posts"]
+            for q in range(npost):
+                px = a + 0.15 + q * (c - a - 0.3) / (npost - 1)
+                b.box(f"m{i}_post_{j}_{q}", (px, front - pd + 0.15, (deck + z_lo) / 2), (0.2, 0.2, z_lo - deck), "trim")
+            stats["porches"] = stats.get("porches", 0) + 1
+            y_land, width = front - pd, c - a
+        elif nst:
+            b.box(f"m{i}_stoop_{j}", (dx, front - 0.5, rise / 2), (m["door_width"] + 0.8, 1.0, rise), "trim")
+            y_land, width = front - 1.0, m["door_width"] + 0.8
+        else:
+            continue
+        sw = min(width, m["door_width"] + 0.8)
+        for q in range(1, nst):
+            h = rise - q * STEP_RISE
+            b.box(f"m{i}_step_{j}_{q}", (dx, y_land - (q - 0.5) * STEP_TREAD, h / 2), (sw, STEP_TREAD, h), "trim")
+        stats["steps"] = stats.get("steps", 0) + max(0, nst - 1)
+
+
+def build_bay(b, m, bx, j, floors, stats):
+    """An angled bay window: a three-sided box standing out from the front wall, glazed on all three sides."""
+    i, cy, d = m["index"], m["y"], m["depth"]
+    f = m["facade"]
+    ww, wh, sill = f["window_width"], f["window_height"], f["window_sill_height"]
+    front, p = cy - d / 2, BAY_PROJECT
+    hb, hf = bay_width(ww) / 2, (ww + 0.3) / 2
+    zb0 = m["floor_bottoms"][0]
+    z1 = m["floor_bottoms"][floors - 1] + m["floor_heights"][floors - 1] - 0.25
+    outline = [(bx - hb, front + 0.01), (bx - hf, front - p), (bx + hf, front - p), (bx + hb, front + 0.01)]
+    b.prism(f"m{i}_bay_{j}", outline, zb0, z1, "wall")
+    cap = [(bx - hb - 0.12, front + 0.01), (bx - hf - 0.05, front - p - 0.12), (bx + hf + 0.05, front - p - 0.12),
+           (bx + hb + 0.12, front + 0.01)]
+    b.prism(f"m{i}_bay_cap_{j}", cap, z1, z1 + 0.15, "trim")
+    side = math.hypot(hb - hf, p)
+    for k in range(floors):
+        zc = m["floor_bottoms"][k] + sill + wh / 2
+        b.box(f"m{i}_bayw_{j}_{k}", (bx, front - p - PROTRUDE, zc), (ww, 0.1, wh), "window")
+        for s in (-1, 1):
+            # a thin glass panel on each 45-degree side, centred on that face and standing just proud of it
+            mx, my = bx + s * (hb + hf) / 2, front - p / 2
+            nx, ny = s * p / side, -(hb - hf) / side          # outward normal of the side face
+            tx, ty = (hb - hf) / side, s * p / side           # along the face (unit vector)
+            half = 0.3 * side
+            o0, o1 = PROTRUDE - 0.02, PROTRUDE + 0.05
+            pts = [(mx - tx * half + nx * o0, my - ty * half + ny * o0), (mx + tx * half + nx * o0, my + ty * half + ny * o0),
+                   (mx + tx * half + nx * o1, my + ty * half + ny * o1), (mx - tx * half + nx * o1, my - ty * half + ny * o1)]
+            b.prism(f"m{i}_bayw_{j}_{k}_{s}", pts, zc - wh / 2, zc + wh / 2, "window")
+        stats["windows"] += 3
+    stats["bay_windows"] = stats.get("bay_windows", 0) + 1
 
 
 # ------------------------------------------------------------------ roofs
@@ -280,5 +491,30 @@ def build_building(payload):
     g = Geometry()
     stats = {"windows": 0, "balconies": 0, "dormers": 0, "chimneys": 0, "rooftop_units": 0}
     for m in payload["masses"]:
-        build_mass(g, m, stats)
+        side = m.get("facade_side", "front")
+        if side == "front":
+            build_mass(g, m, stats)
+        else:
+            build_turned_mass(g, m, side, stats)
     return g, stats
+
+
+def build_turned_mass(g, m, side, stats):
+    """A mass whose facade faces left (-x) or right (+x), e.g. a shopping-plaza wing facing its courtyard.
+    It is built facing the front in its own frame (width and depth swapped), then turned a quarter."""
+    r = m["roof"]
+    local = {**m, "x": 0.0, "y": 0.0, "width": m["depth"], "depth": m["width"],
+             "roof": {**r, "ridge_axis": "y" if r["ridge_axis"] == "x" else "x"}}
+    t = Geometry()
+    build_mass(t, local, stats)
+    cx, cy = m["x"], m["y"]
+    if side == "right":     # local -y (the facade's outward normal) becomes +x
+        turn = lambda v: (cx - v[1], cy + v[0], v[2])
+    else:                   # local -y becomes -x
+        turn = lambda v: (cx + v[1], cy - v[0], v[2])
+    base, f0 = len(g.verts), len(g.faces)
+    g.verts += [turn(v) for v in t.verts]
+    g.faces += [tuple(base + k for k in f) for f in t.faces]
+    g.face_materials += t.face_materials
+    g.parts += t.parts
+    g.part_ranges += [(v0 + base, v1 + base, a + f0, b + f0) for v0, v1, a, b in t.part_ranges]

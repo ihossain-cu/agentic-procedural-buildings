@@ -22,9 +22,11 @@ import math
 import random
 import re
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from .geometry import STEP_RISE, front_plan, ground_front_levels
 
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 TOL = 0.05
@@ -73,6 +75,17 @@ class FacadeSpec(BaseModel):
     cornice: bool = Field(False, description="Projecting band at the top of the walls.")
     floor_bands: bool = Field(False, description="Thin horizontal bands between storeys.")
     pilasters: bool = Field(False, description="Vertical strips between window bays on the front and back.")
+    sign_band: bool = Field(False, description="Shops and malls: a solid fascia for signs above the shop windows (needs storefront).")
+    canopy: bool = Field(False, description="Shops and malls: a flat canopy projecting over the ground-floor front (ground masses only).")
+    curtain_wall: bool = Field(False, description="Fully glazed front above the ground floor (and on the ground floor too unless "
+                                                  "storefront), as on a mall entrance or office block. Replaces the front windows.")
+
+
+class PorchSpec(BaseModel):
+    """A covered porch in front of the door (or of each unit's door), on posts, with a low roof."""
+    depth: float = Field(2.4, ge=1.2, le=4.0, description="How far the porch projects from the front wall (m).")
+    width_fraction: float = Field(0.6, ge=0.25, le=1.0, description="Share of the front (of each unit) it spans, centred on the door.")
+    posts: int = Field(2, ge=2, le=8, description="Posts along the porch's front edge.")
 
 
 class MassDetails(BaseModel):
@@ -85,6 +98,20 @@ class MassDetails(BaseModel):
     dormers: int = Field(0, ge=0, le=8, description="Gable, hip or mansard roofs only.")
     chimneys: int = Field(0, ge=0, le=4)
     rooftop_units: int = Field(0, ge=0, le=6, description="Mechanical boxes; flat roofs only.")
+    units: int = Field(1, ge=1, le=12, description="Equal side-by-side units along the front (townhouses in a row, shops in a "
+                                                    "mall), each with its own door, steps, porch and bay windows.")
+    party_walls: bool = Field(False, description="No windows on the side walls, because neighbours are built against them (terraces).")
+    door_position: Literal["centre", "left", "right"] = Field("centre", description="Where the door sits in the front of each unit.")
+    front_steps: int = Field(0, ge=0, le=8, description="Steps up to a raised ground floor in front of each door (a stoop); "
+                                                         f"each step rises {STEP_RISE} m.")
+    porch: Optional[PorchSpec] = Field(None, description="Covered porch in front of each door (ground masses only); null for none.")
+    bay_windows: int = Field(0, ge=0, le=4, description="Angled bay windows projecting from the front of each unit, beside the door.")
+    bay_full_height: bool = Field(False, description="Bay windows rise through every storey instead of the ground floor only.")
+    garage_door: bool = Field(False, description="A wide garage door on the ground floor of each unit (beside the door if there is one).")
+    facade_side: Literal["front", "left", "right"] = Field(
+        "front", description="Which way this mass's facade (door, shop windows, porch, bays, the windows_per_floor side) faces: "
+                             "front = towards the viewer (-y); left / right = towards -x / +x, e.g. the wings of a U-shaped "
+                             "shopping plaza facing their courtyard. The facade then runs along the mass's depth.")
 
 
 class Palette(BaseModel):
@@ -184,19 +211,28 @@ class BuildingSpec(BuildingSpecFields):
         errs = []
         if f.windows_per_floor > 0:
             used = f.windows_per_floor * f.window_width
-            if used > 0.85 * m.width:
+            along = self.facade_extent(i)[0]
+            if used > 0.85 * along:
                 errs.append(f"{tag}: {f.windows_per_floor} windows x {f.window_width} m = {used:.1f} m does not fit "
-                            f"on its {m.width} m front (max {0.85 * m.width:.1f} m)")
+                            f"on its {along} m front (max {0.85 * along:.1f} m)")
             lowest = min(self.floor_heights(i))
             if f.window_sill_height + f.window_height > lowest - 0.25:
                 errs.append(f"{tag}: window_sill_height + window_height must be at most {lowest - 0.25:.2f} m")
         if not ground and (d.has_door or f.storefront):
             errs.append(f"{tag}: doors and storefronts are only allowed on ground masses (on_top_of null)")
         if d.has_door:
-            if d.door_height > self.ground_floor_height - 0.2:
+            base = ground_front_levels(self.ground_floor_height, d.door_height, d.front_steps, d.porch is not None,
+                                       f.storefront, f.sign_band, f.canopy)["door_base"]
+            if base == 0 and d.door_height > self.ground_floor_height - 0.2:
                 errs.append(f"{tag}: door_height must be at most ground_floor_height - 0.2 = {self.ground_floor_height - 0.2:.2f} m")
-            if d.door_width > 0.5 * m.width:
-                errs.append(f"{tag}: door_width must be at most half the mass width")
+            elif base > 0 and d.door_height + base > self.ground_floor_height - 0.2:
+                errs.append(f"{tag}: the door stands {base:.2f} m up (steps or porch floor), so door_height must be at most "
+                            f"{self.ground_floor_height - 0.2 - base:.2f} m; lower it, use fewer front_steps or raise ground_floor_height")
+            along = self.facade_extent(i)[0]
+            if d.door_width > 0.5 * along / d.units:
+                errs.append(f"{tag}: door_width must be at most half the mass width" if d.units == 1 else
+                            f"{tag}: door_width must be at most half the unit width ({along / d.units:.1f} m / 2)")
+        errs += self._check_new_details(i, tag)
         if d.has_balconies and m.num_floors < 2:
             errs.append(f"{tag}: balconies need at least 2 storeys")
         if d.dormers and m.roof.type not in PITCHED:
@@ -205,6 +241,46 @@ class BuildingSpec(BuildingSpecFields):
             errs.append(f"{tag}: rooftop_units need a flat roof")
         if d.rooftop_units and any(o.on_top_of == i for o in self.masses):
             errs.append(f"{tag}: remove rooftop_units, another mass stands on this roof")
+        return errs
+
+    def _check_new_details(self, i: int, tag: str) -> list[str]:
+        """Units, entrances, bays, garages, shop canopies and sign bands, glazed fronts."""
+        m, d, f = self.masses[i], self.details[i], self.details[i].facade
+        ground = m.on_top_of is None
+        errs = []
+        along = self.facade_extent(i)[0]
+        uw = along / d.units
+        if d.units > 1:
+            if uw < 3.5:
+                errs.append(f"{tag}: {d.units} units make each one {uw:.1f} m wide; units must be at least 3.5 m wide")
+            if f.windows_per_floor % d.units:
+                errs.append(f"{tag}: windows_per_floor ({f.windows_per_floor}) must be a multiple of units ({d.units}) "
+                            f"so every unit gets the same windows")
+        if not ground:
+            used = [k for k, on in (("porch", d.porch is not None), ("front_steps", d.front_steps), ("garage_door", d.garage_door),
+                                    ("bay_windows", d.bay_windows), ("canopy", f.canopy), ("sign_band", f.sign_band)) if on]
+            if used:
+                errs.append(f"{tag}: {', '.join(used)} are only allowed on ground masses (on_top_of null)")
+            return errs
+        if (d.porch is not None or d.front_steps) and not d.has_door:
+            errs.append(f"{tag}: a porch or front_steps lead to a door, so set has_door true or remove them")
+        if d.garage_door and f.storefront:
+            errs.append(f"{tag}: a mass cannot have both a storefront and a garage_door")
+        if d.bay_windows and f.storefront:
+            errs.append(f"{tag}: bay_windows replace ordinary windows, so they cannot go on a storefront mass")
+        if d.bay_windows and f.windows_per_floor == 0:
+            errs.append(f"{tag}: bay_windows sit on window columns, so windows_per_floor must be at least units")
+        if f.sign_band and not f.storefront:
+            errs.append(f"{tag}: sign_band goes above shop windows, so it needs storefront true")
+        lv = ground_front_levels(self.ground_floor_height, d.door_height if d.has_door else 0.0, d.front_steps,
+                                 d.porch is not None, f.storefront, f.sign_band, f.canopy)
+        if lv["band"] and lv["band"][1] - lv["band"][0] < 0.5:
+            errs.append(f"{tag}: no room for a sign_band above the door and shop windows; raise ground_floor_height "
+                        f"to at least {self.ground_floor_height + 0.5 - (lv['band'][1] - lv['band'][0]):.2f} m or lower door_height")
+        _, plan_errs = front_plan(0.0, along, d.units, f.windows_per_floor if f.windows_per_floor % d.units == 0 else 0,
+                                  f.window_width, d.has_door, d.door_width, d.door_position, d.garage_door,
+                                  d.porch.width_fraction if d.porch else None, d.bay_windows)
+        errs += [f"{tag}: {e}" for e in plan_errs]
         return errs
 
     # ---- derived geometry (shared with the Blender script through the build payload)
@@ -238,12 +314,18 @@ class BuildingSpec(BuildingSpecFields):
         xs = [v for m in self.masses for v in _rect(m)[:2]]
         return max(xs) - min(xs)
 
+    def facade_extent(self, i: int) -> tuple[float, float]:
+        """(length of the facade, length of the side walls): (width, depth), swapped for a mass facing left or right."""
+        m = self.masses[i]
+        return (m.width, m.depth) if self.details[i].facade_side == "front" else (m.depth, m.width)
+
     def side_windows(self, i: int) -> int:
         m, f = self.masses[i], self.details[i].facade
-        if f.windows_per_floor == 0:
+        if f.windows_per_floor == 0 or self.details[i].party_walls:
             return 0
-        n = round(f.windows_per_floor * m.depth / m.width)
-        while n > 0 and n * f.window_width > 0.85 * m.depth:
+        along, across = self.facade_extent(i)
+        n = round(f.windows_per_floor * across / along)
+        while n > 0 and n * f.window_width > 0.85 * across:
             n -= 1
         return n
 

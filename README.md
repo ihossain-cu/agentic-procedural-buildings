@@ -40,6 +40,7 @@ flowchart LR
 - Flat (with parapet), gable (either orientation), hip and mansard roofs
 - Window grids, storefronts, cornices, floor bands, pilasters, doors, balconies
 - Dormers, chimneys, rooftop mechanical units
+- Houses, townhouse rows and shopping malls (version 8, below): porches, front steps, bay windows, garage doors, a facade split into units with party walls, shop canopies and sign bands, glazed fronts, and wings whose facade faces a courtyard
 
 ## Results
 
@@ -119,6 +120,41 @@ Quick benchmark in Blender (one LLM run, 6 buildings), version 6 → 7: mass cou
 
 **Footprint search (available, off by default).** `AgentSettings.footprint_search` (`eval.run_eval --footprint-search`) refines the massing before the roof search: each footprint edge in or out, the whole plan wider or deeper, and the storey heights, at steps of 16%, 8% and 4%, scored by silhouette IoU with every roof flat; the roof search then starts from flat roofs. It does what it says on the massing (a T-plan wing drawn at 60% of its depth grows back, and silhouette IoU rose on all six quick-run buildings, e.g. t001 0.81 → 0.93), but it did not improve roofs. Offline, from the planner's massing of both quick runs (12 cases, test renderer against the Blender targets), roofs were all correct in 8 of 12 cases without it and 7 of 12 with it, both with flat roofs and with the planner's roofs put back after the moves. It fixed the T plan in both runs, but broke the L plan in one run and the rebuilt U plan in both (its wings come out asymmetric, and then get pitched roofs), and it renders about 2.5 times as many candidates (120–680 per building instead of 50–440). It stays off until that is solved; moving a U plan's wings as a mirrored pair is the obvious next step.
 
+### Houses, townhouse rows and shopping malls (version 8)
+
+![House, townhouse row, strip mall and plaza mall](docs/building_types.png)
+
+*Rendered with the numpy stand-in renderer (`tests/mesh_runner.py`), not Blender. Run `python -m pba.smoke` to render them in Blender.*
+
+New optional details give three more kinds of building. All of them are off by default, so every older spec gives the same mesh, vertex for vertex. Tests check this against hashes recorded before the change, for the four smoke examples, the five Blender fixtures and 30 sampled buildings.
+
+| Field | Where | What the code builds |
+|---|---|---|
+| `porch` (depth, width fraction, posts) | `MassDetails` | a raised floor, posts and a low sloping roof in front of each door |
+| `front_steps` (0–8) | `MassDetails` | a stoop of 0.17 m steps. The door is raised to its top |
+| `bay_windows`, `bay_full_height` | `MassDetails` | angled bays, glazed on three sides, beside the door. The code picks the window columns clear of the door, porch and garage |
+| `garage_door`, `door_position` (centre/left/right) | `MassDetails` | a wide garage door on the other side from the door |
+| `units`, `party_walls` | `MassDetails` | the front split into equal units, each with its own door, steps, porch and bays, plus a strip between units. Party walls have no side windows |
+| `sign_band`, `canopy`, `curtain_wall` | `FacadeSpec` | a fascia above the shop windows, a canopy over the ground floor, and a glazed front with mullions |
+| `facade_side` (front/left/right) | `MassDetails` | turns a mass's facade to face −x or +x (a plaza wing facing its courtyard). The mass is built facing front, then turned a quarter |
+
+The LLM only chooses these (types, counts, on/off). Sizes, heights and positions come from code (`geometry.front_plan`, `geometry.ground_front_levels`), and the validator uses the same functions to explain conflicts. For example: "only 1 window column(s) in each unit are clear of the door, garage and porch, so set bay_windows <= 1", or "the door stands 0.68 m up (steps or porch floor), so door_height must be at most 2.32 m". No new material roles: porches, steps, canopies and sign bands use `trim`, garage doors use `door`, and glazing uses `window`. So the raw-mesh format, and the towns project that reads it, are unchanged.
+
+The four examples are in `pba/smoke.py` (`TYPE_EXAMPLES`):
+
+| Example | Faces | Build time |
+|---|---|---|
+| house: porch, 2 steps, bay window, garage wing | 214 | 0.3 ms |
+| townhouse row: 6 units, stoops, full-height bays, party walls | 1,032 | 1.5 ms |
+| strip mall: 8 shops with canopy and sign band, glazed anchor store | 504 | 0.3 ms |
+| plaza mall: U plan whose wings face the courtyard, glazed entrance | 1,170 | 1.0 ms |
+
+For comparison, the 200 sampled buildings average 1,343 faces (maximum 4,356) and 0.8 ms each. That is unchanged from before.
+
+**Agents.** The prompts now describe the new fields, and the detail planner's schema includes them. The searches do not yet toggle them, and `FEATURES` (the 8 benchmark features) is unchanged, so benchmark feature accuracy stays comparable. The benchmark targets do not use the new fields, so the numbers above still stand. The quick benchmark has not been re-run for this change: it needs Blender and an LLM key, and neither was available. Samplers for the three building types, and search over the new fields, come next.
+
+**Limitations.** Masses are still rectangles, at most 60 × 40 m each and 100 m overall. That fits a neighbourhood shopping plaza but not a regional enclosed mall. Bay windows are on ground masses only, and only on the front of their mass. The window detector has not been tested on porches and canopies, which hide part of the ground floor.
+
 ## Quick start
 
 Requires Python 3.10+, Blender 4.x and an OpenAI API key for a vision-capable model.
@@ -194,7 +230,7 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 114 unit tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 175 unit tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 
