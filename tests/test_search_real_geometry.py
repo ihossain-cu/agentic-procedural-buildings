@@ -181,3 +181,33 @@ def test_l_and_t_plans_are_not_rebuilt_as_u_plans(mesh_runner, k):
     start = with_blank_details(layout_of(truth.model_dump(mode="json")))
     up = run_node(mesh_runner, "roof_search", massing_state(mesh_runner, start, targets), roof_sweeps=0)
     assert "spec" not in up or len(up["spec"]["masses"]) == len(truth.masses)
+
+
+def test_footprint_candidates_move_one_edge_and_stay_valid():
+    from pba.agent.search import footprint_candidates
+    spec = with_blank_details(layout_of(benchmark_spec(1).model_dump(mode="json")))
+    cands = footprint_candidates(spec, 0.08)
+    assert cands and cands == footprint_candidates(spec, 0.08)        # deterministic
+    labels = [label for label, _ in cands]
+    assert any("whole plan width" in l for l in labels) and any("floor height" in l for l in labels)
+    wing = spec["masses"][1]
+    for label, c in cands:
+        BuildingSpec.model_validate(c)
+        if label.startswith("mass 1") and "front edge" in label:    # the back edge stays where it was
+            m = c["masses"][1]
+            assert m["y"] + m["depth"] / 2 == pytest.approx(wing["y"] + wing["depth"] / 2, abs=0.02)
+
+
+def test_footprint_search_deepens_a_too_shallow_wing(mesh_runner):
+    truth = benchmark_spec(2)                     # T plan: wing 14.7 m deep
+    targets = both_views(mesh_runner, truth)
+    start = flat_roofed_massing(truth)
+    w = start["masses"][1]
+    back = w["y"] + w["depth"] / 2
+    w["depth"] = round(w["depth"] * 0.6, 2)
+    w["y"] = round(back - w["depth"] / 2, 2)
+    state = massing_state(mesh_runner, start, targets)
+    up = run_node(mesh_runner, "roof_search", state, roof_sweeps=0, footprint_search=True)
+    assert up["spec"]["masses"][1]["depth"] > w["depth"] * 1.2
+    assert up["best_massing"]["score"] > state["best_massing"]["score"]
+    assert any(n.startswith("footprint search: mass 1") for n in up["notes"])

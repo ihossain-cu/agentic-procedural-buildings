@@ -194,6 +194,70 @@ def u_plan_candidates(spec: dict) -> list[tuple[str, dict]]:
     return out
 
 
+def flat_roofs(spec: dict) -> dict:
+    """The spec with every roof flat (parapets kept where the roof was already flat)."""
+    out = copy.deepcopy(spec)
+    for m in out["masses"]:
+        if m["roof"]["type"] != "flat":
+            m["roof"] = {**m["roof"], "type": "flat", "height": 0.0, "parapet_height": 0.6}
+    return out
+
+
+def _move_edge(i: int, edge: str, delta: float) -> Mutation:
+    """Move one edge of mass i's footprint outwards (delta > 0) or inwards, keeping the opposite edge."""
+    def f(s: dict) -> None:
+        m = s["masses"][i]
+        key, size, sign = {"left": ("x", "width", -1), "right": ("x", "width", 1),
+                           "front": ("y", "depth", -1), "back": ("y", "depth", 1)}[edge]
+        m[size] = round(m[size] + delta, 2)
+        m[key] = round(m[key] + sign * delta / 2, 2)
+    return f
+
+
+def _scale_plan(axis: str, f: float) -> Mutation:
+    def g(s: dict) -> None:
+        key, size = ("x", "width") if axis == "x" else ("y", "depth")
+        for m in s["masses"]:
+            m[key], m[size] = round(m[key] * f, 2), round(m[size] * f, 2)
+    return g
+
+
+def _scale_storeys(key: str, f: float) -> Mutation:
+    def g(s: dict) -> None:
+        s[key] = round(s[key] * f, 2)
+    return g
+
+
+def footprint_candidates(spec: dict, step: float) -> list[tuple[str, dict]]:
+    """Small changes to the massing's proportions, by a relative step (e.g. 0.08 = 8%):
+    each edge of each footprint in or out, the whole plan wider/narrower or deeper/shallower, and
+    the ground-floor and upper storey heights (by half the step).
+
+    The planner's wings are often too shallow and its blocks too narrow or off-centre; left in, the
+    roof search picks roofs that fill those gaps. Moving one edge at a time lets a wing grow towards
+    the front without moving its back, which width/depth/position changes could not do in one step."""
+    out = []
+    for i, m in enumerate(spec["masses"]):
+        for edge in ("left", "right", "front", "back"):
+            size = m["width"] if edge in ("left", "right") else m["depth"]
+            for sgn, word in ((1, "out"), (-1, "in")):
+                d = round(sgn * step * size, 2)
+                cand = _apply(spec, [_move_edge(i, edge, d)])
+                if cand is not None:
+                    out.append((f"mass {i} ({m['name']}) {edge} edge {word} {abs(d):.2f} m", cand))
+    for axis, word in (("x", "width"), ("y", "depth")):
+        for sgn in (1, -1):
+            cand = _apply(spec, [_scale_plan(axis, 1 + sgn * step)])
+            if cand is not None:
+                out.append((f"whole plan {word} x {1 + sgn * step:.2f}", cand))
+    for key in ("ground_floor_height", "floor_height"):
+        for sgn in (1, -1):
+            cand = _apply(spec, [_scale_storeys(key, 1 + sgn * step / 2)])
+            if cand is not None:
+                out.append((f"{key.replace('_', ' ')} x {1 + sgn * step / 2:.2f}", cand))
+    return out
+
+
 def roof_height_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
     m = spec["masses"][i]
     cur = m["roof"]

@@ -55,6 +55,8 @@ from .prompts import (
 from .search import (
     combine,
     feature_candidates,
+    flat_roofs,
+    footprint_candidates,
     mirrored_wing_candidates,
     u_plan_candidates,
     roof_attachment_candidates,
@@ -92,6 +94,11 @@ class AgentSettings:
     wing_min_gain: float = 0.01      # score gain needed to add a mirrored wing
     u_plan_search: bool = True       # ...and rebuilding 2-3 side-by-side ground masses as a U plan
     u_plan_min_gain: float = 0.005   # score gain needed to rebuild as a U plan
+    footprint_search: bool = False   # before the roof search: refine edges, plan scale and storey heights
+                                     # (off: offline on the quick-run massing it fixed t002 but broke t001/t003, ~2.5x renders)
+    footprint_steps: tuple = (0.16, 0.08, 0.04)   # relative step sizes, coarse to fine
+    footprint_max_moves: int = 6     # accepted moves per step size
+    footprint_min_gain: float = 0.002  # silhouette IoU gain needed to accept a move
     roof_colour_weight: float = 4.0  # roof search score = IoU - weight x detail_error (0 = IoU only)
     roof_score: str = "region"       # "region": score each roof where it can appear; "whole": the whole image
     max_repairs: int = 3
@@ -464,6 +471,31 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                         if margin > here:
                             notes.append(f"wing search: {label} (roof score {here:.3f} -> {sc:.3f})")
                             work, changes = c, changes + 1
+        # 0b) footprint and storey proportions, scored on silhouettes with every roof flat, so that no
+        # roof can stand in for a missing wall. If anything moves, the roof search starts from flat roofs.
+        if settings.footprint_search:
+            flat = flat_roofs(work)
+            r0 = (await _score_all([flat], targets, massing_only=True))[0]
+            tried += 1
+            if r0.get("ok"):
+                cur, moved = r0["iou"], False
+                for step in settings.footprint_steps:
+                    for _ in range(settings.footprint_max_moves):
+                        fc = footprint_candidates(flat, step)
+                        if not fc:
+                            break
+                        res = await _score_all([c for _, c in fc], targets, massing_only=True)
+                        tried += len(fc)
+                        scored = [(r["iou"], label, c) for (label, c), r in zip(fc, res) if r.get("ok")]
+                        if not scored:
+                            break
+                        sc, label, c = max(scored, key=lambda t: t[0])
+                        if sc <= cur + settings.footprint_min_gain:
+                            break
+                        notes.append(f"footprint search: {label} (silhouette IoU {cur:.3f} -> {sc:.3f})")
+                        flat, cur, moved, changes = c, sc, True, changes + 1
+                if moved:
+                    work = flat
         for _sweep in range(settings.roof_sweeps):
             changed = False
             for i in visible_roof_masses(work):
