@@ -45,6 +45,22 @@ MALL_PALETTES = [
 ]
 
 
+# finishes by type: (wall, roof) options. sample_finish draws from these with its OWN rng, so the
+# typology samplers (and every seed's building) stay as they were.
+FINISHES = {
+    "house": [("siding", "shingle"), ("siding", "shingle"), ("brick", "shingle"), ("stucco", "tile"), ("brick", "slate")],
+    "townhouse": [("brick", "slate"), ("brick", "slate"), ("brick", "tile"), ("stucco", "slate"), ("stone", "slate")],
+    "mall": [("concrete", "membrane"), ("stucco", "membrane"), ("brick", "membrane"), ("concrete", "metal")],
+    "generic": [("brick", "tile"), ("stone", "slate"), ("stucco", "tile"), ("concrete", "membrane")],
+}
+
+
+def sample_finish(rng: random.Random, building_type: str = "generic", weathering: str = "lived_in") -> dict:
+    """A plausible finish for a building type, e.g. {"wall": "siding", "roof": "shingle", "weathering": ...}."""
+    wall, roof = rng.choice(FINISHES.get(building_type, FINISHES["generic"]))
+    return {"wall": wall, "roof": roof, "weathering": weathering}
+
+
 def _r(rng: random.Random, a: float, b: float, nd: int = 1) -> float:
     return round(rng.uniform(a, b), nd)
 

@@ -365,7 +365,8 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
         try:
             parsed, spec, repairs = await structured_with_repair(
                 llm, messages, DetailPlan,
-                lambda p: {**layout, "details": [d.model_dump(mode="json") for d in p.details]}, settings.max_repairs)
+                lambda p: {**layout, "finish": p.finish.model_dump(mode="json") if p.finish else layout.get("finish"),
+                           "details": [d.model_dump(mode="json") for d in p.details]}, settings.max_repairs)
         except SpecRepairError as exc:
             if not settings.fallback_to_last_valid:
                 raise

@@ -4,7 +4,9 @@ import json
 
 from pydantic import BaseModel, Field
 
-from ..spec import MassDetails, MassingFields
+from typing import Optional
+
+from ..spec import Finish, MassDetails, MassingFields
 
 CONVENTIONS = """\
 You control a procedural building generator. A building is a set of rectangular MASSES (wings,
@@ -73,7 +75,12 @@ DETAIL_PLANNER_SYSTEM = CONVENTIONS + """
 You are the DETAIL agent. The massing is fixed and must not change. For each mass, in order, choose
 the facade (windows per floor and window size, storefront, cornice, floor bands, pilasters), door,
 balconies and roof details (dormers, chimneys, rooftop units). Count windows per storey carefully on
-each visible facade."""
+each visible facade.
+Also name the surface finish when the image shows it: wall (plain, brick, stone, stucco, siding =
+horizontal boards, concrete, glass = a glazed office facade), roof covering (plain, tile, shingle,
+slate, metal, membrane) and weathering (new, lived_in, old). Keep the palette colours: they are the
+base colours of these materials. The finish only affects textured renders, never the measured
+images, so leave finish null when unsure."""
 
 DETAIL_CRITIC_SYSTEM = CONVENTIONS + """
 You are the DETAIL critic. The massing is fixed. When there is a target image you get automatic window
@@ -100,6 +107,7 @@ class MassingCritique(BaseModel):
 class DetailPlan(BaseModel):
     rationale: str = Field(description="Brief reasoning about each mass's facade and roof details.")
     details: list[MassDetails] = Field(description="Exactly one entry per mass, in mass order.")
+    finish: Optional[Finish] = Field(None, description="Wall and roof materials seen in the image; null if unsure.")
 
 
 class DetailCritique(BaseModel):

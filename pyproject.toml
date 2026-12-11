@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentic-procedural-buildings"
-version = "0.3.0"
+version = "0.4.0"
 description = "Procedural buildings in Blender with an MCP server and LangGraph reconstruction agents"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -29,7 +29,10 @@ import bpy
 from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from pba.geometry import MATERIALS, build_building  # noqa: E402  (plain Python, no dependencies)
+from pba.geometry import MATERIALS, build_building, face_uvs  # noqa: E402  (plain Python, no dependencies)
+from pba.materials import material_list  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pbr_materials  # noqa: E402  (procedural materials for Eevee / Cycles; Workbench keeps flat colours)
 
 VIEWS = ("front", "three_quarter", "aerial", "top")
 
@@ -49,44 +52,19 @@ def parse_args():
     return p.parse_args(argv)
 
 
-def srgb_to_linear(c):
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+class Materials(pbr_materials.Materials):
+    """One Blender material per (role, colour, finish), shared by every building that uses it."""
+
+    def for_payload(self, payload):
+        colors = {**payload["palette"], "railing": "#2b2b2b"}
+        return [self.entry(m) for m in material_list(colors, MATERIALS, payload.get("finish"))]
 
 
-def hex_to_rgba(hex_color):
-    h = hex_color.lstrip("#")
-    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
-    return (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), 1.0)
-
-
-class Materials:
-    """One Blender material per (role, colour), shared by every building that uses it."""
-
-    def __init__(self):
-        self.cache = {}
-
-    def get(self, role, hex_color):
-        key = (role, hex_color.lower())
-        if key not in self.cache:
-            rgba = hex_to_rgba(hex_color)
-            mat = bpy.data.materials.new(f"{role}_{hex_color.lstrip('#')}")
-            mat.diffuse_color = rgba  # Workbench
-            mat.use_nodes = True
-            bsdf = mat.node_tree.nodes.get("Principled BSDF")
-            if bsdf is not None:  # Eevee / Cycles
-                bsdf.inputs["Base Color"].default_value = rgba
-                bsdf.inputs["Roughness"].default_value = 0.1 if role == "window" else 0.8
-            self.cache[key] = mat
-        return self.cache[key]
-
-    def for_palette(self, pal):
-        colors = {**pal, "railing": "#2b2b2b"}
-        return [self.get(role, colors[role]) for role in MATERIALS]
-
-
-def mesh_from_geometry(name, g, materials):
+def mesh_from_geometry(name, g, materials, uvs=False):
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(g.verts, [], g.faces)
+    if uvs:
+        pbr_materials.set_uvs(mesh, face_uvs(g))
     for mat in materials:
         mesh.materials.append(mat)
     mesh.polygons.foreach_set("material_index", g.face_materials)
@@ -200,7 +178,7 @@ def run_one(payload_path, out_dir, views, resolution, engine, save_blend=None):
     scene, coll = reset_scene()
     g, stats = build_building(payload)
     placement = payload.get("placement") or {}
-    mesh = mesh_from_geometry("building", g, Materials().for_palette(payload["palette"]))
+    mesh = mesh_from_geometry("building", g, Materials().for_payload(payload), uvs="finish" in payload)
     place_object("building", mesh, placement, coll)
     setup_render(scene, engine, resolution)
     bbox = g.bbox(placement)
@@ -231,7 +209,8 @@ def run_scene(scene_path, out_dir, views, resolution, engine, save_blend=None):
     for key, payload in spec["meshes"].items():
         g, _ = build_building(payload)
         geoms[key] = g
-        meshes[key] = mesh_from_geometry(f"mesh_{len(meshes)}", g, mats.for_palette(payload["palette"]))
+        meshes[key] = mesh_from_geometry(f"mesh_{len(meshes)}", g, mats.for_payload(payload),
+                                         uvs="finish" in payload)
     bounds = [math.inf, -math.inf, math.inf, -math.inf, 0.0, 0.0]
     faces = 0
     for k, inst in enumerate(spec["instances"]):

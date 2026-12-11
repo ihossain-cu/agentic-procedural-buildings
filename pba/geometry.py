@@ -100,6 +100,30 @@ class Geometry:
         return out
 
 
+def face_uvs(g, digits=4):
+    """Texture coordinates in metres, one [u, v] per face corner (parallel to g.faces).
+
+    Each face is projected onto its own plane: u runs along the face's horizontal direction and v up
+    the face (straight up a wall, up the slope of a roof). Horizontal faces use plan x, y. The
+    coordinates are world-scale and absolute, so a brick is 0.215 m long on every wall and courses
+    line up across walls and masses. Verts and faces are not changed."""
+    out = []
+    for f in g.faces:
+        pts = [g.verts[i] for i in f]
+        nx, ny, nz = _newell(pts)
+        n = math.sqrt(nx * nx + ny * ny + nz * nz)
+        h = math.hypot(nx, ny)
+        if n < 1e-12 or h < 1e-6 * n:                      # horizontal (or degenerate): plan coordinates
+            sgn = -1.0 if nz < 0 else 1.0                 # seen from below, mirror so the pattern is not flipped
+            out.append([[round(sgn * x, digits), round(y, digits)] for x, y, _ in pts])
+            continue
+        tx, ty = -ny / h, nx / h                          # horizontal tangent, counter-clockwise seen from outside
+        ux, uy, uz = nx / n, ny / n, nz / n
+        bx, by, bz = uy * 0.0 - uz * ty, uz * tx - ux * 0.0, ux * ty - uy * tx   # n x t: up the face
+        out.append([[round(x * tx + y * ty, digits), round(x * bx + y * by + z * bz, digits)] for x, y, z in pts])
+    return out
+
+
 def transform_point(v, placement):
     """Rotate about the local origin by rotation_deg (counter-clockwise seen from above), then translate."""
     x, y, z = v
