@@ -137,7 +137,14 @@ class Placement(BaseModel):
     rotation_deg: float = Field(0.0, ge=-180, le=180, description="Counter-clockwise, seen from above.")
 
 
+BUILDING_TYPES = ("generic", "house", "townhouse", "mall")
+
+
 class MassingFields(BaseModel):
+    building_type: Literal["generic", "house", "townhouse", "mall"] = Field(
+        "generic", description="What kind of building this is: house (detached), townhouse (a row of terraced houses), "
+                               "mall (shops: a strip mall or shopping plaza), or generic. A label only: it changes no "
+                               "geometry, but it unlocks the search over that type's details.")
     ground_floor_height: float = Field(3.6, ge=3.0, le=6.0, description="First storey of ground masses.")
     floor_height: float = Field(3.0, ge=2.5, le=4.5, description="Every other storey.")
     palette: Palette = Field(default_factory=Palette)
@@ -372,6 +379,27 @@ def validate_spec(data: dict) -> tuple[BuildingSpec | None, list[str]]:
 FEATURES = ("storefront", "cornice", "floor_bands", "pilasters", "balconies", "dormers", "chimneys", "rooftop_units")
 
 
+FEATURES_EXT = ("porch", "front_steps", "bay_windows", "garage_door", "units", "party_walls", "sign_band", "canopy",
+                "curtain_wall", "turned_facade")
+
+
+def feature_set_ext(s: BuildingSpec) -> dict[str, bool]:
+    """The building-type details, reported apart from FEATURES so older benchmark numbers stay comparable."""
+    f = {k: False for k in FEATURES_EXT}
+    for d in s.details:
+        f["porch"] |= d.porch is not None
+        f["front_steps"] |= d.front_steps > 0
+        f["bay_windows"] |= d.bay_windows > 0
+        f["garage_door"] |= d.garage_door
+        f["units"] |= d.units > 1
+        f["party_walls"] |= d.party_walls
+        f["sign_band"] |= d.facade.sign_band
+        f["canopy"] |= d.facade.canopy
+        f["curtain_wall"] |= d.facade.curtain_wall
+        f["turned_facade"] |= d.facade_side != "front"
+    return f
+
+
 def feature_set(s: BuildingSpec) -> dict[str, bool]:
     f = {k: False for k in FEATURES}
     for d in s.details:
@@ -391,6 +419,7 @@ def param_report(pred: BuildingSpec, truth: BuildingSpec) -> dict:
 
     One image cannot reveal absolute size, so lengths are compared as ratios."""
     fp, ft = feature_set(pred), feature_set(truth)
+    ep, et = feature_set_ext(pred), feature_set_ext(truth)
     tallest = lambda s: max(s.total_floors(i) for i in range(len(s.masses)))
     return {
         "mass_count_correct": len(pred.masses) == len(truth.masses),
@@ -401,6 +430,8 @@ def param_report(pred: BuildingSpec, truth: BuildingSpec) -> dict:
         == sorted(m.roof.type.value for m in truth.masses),
         "main_windows_correct": pred.details[0].facade.windows_per_floor == truth.details[0].facade.windows_per_floor,
         "feature_accuracy": sum(fp[k] == ft[k] for k in FEATURES) / len(FEATURES),
+        "building_type_correct": pred.building_type == truth.building_type,
+        "type_feature_accuracy": sum(ep[k] == et[k] for k in FEATURES_EXT) / len(FEATURES_EXT),
         "aspect_ratio_rel_error": abs(pred.total_height / pred.total_width - truth.total_height / truth.total_width)
         / (truth.total_height / truth.total_width),
     }
@@ -497,7 +528,15 @@ def _rand_details(rng: random.Random, m: dict, gfh: float, fh: float, door: bool
 
 
 def sample_spec(rng: random.Random, kind: str | None = None) -> BuildingSpec:
-    """Draw a random valid composite building (rejection sampling). Used for eval targets."""
+    """Draw a random valid composite building (rejection sampling). Used for eval targets.
+
+    kind is one of LAYOUTS, or one of the building types in pba.typologies.TYPOLOGIES. A random kind
+    is always drawn from LAYOUTS, so older seeds give the same buildings."""
+    if kind is not None and kind not in LAYOUTS:
+        from .typologies import TYPOLOGIES, sample_typology
+        if kind not in TYPOLOGIES:
+            raise ValueError(f"unknown kind {kind!r}: use one of {LAYOUTS + TYPOLOGIES}")
+        return sample_typology(rng, kind)
     for _ in range(1000):
         layout = _rand_layout(rng, kind or rng.choice(LAYOUTS))
         gfh, fh = round(rng.uniform(3.6, 4.5), 2), round(rng.uniform(2.9, 3.8), 2)

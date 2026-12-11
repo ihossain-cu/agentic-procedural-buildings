@@ -30,6 +30,9 @@ Details, one entry per mass in the same order:
 - has_door: an entrance centred on that mass's front (ground masses only; usually the mass that
   sits furthest forward). has_balconies: a balcony under every front window from the second storey up.
 - dormers (gable/hip/mansard roofs), chimneys, rooftop_units (flat roofs with nothing on top).
+- building_type (chosen with the massing): house, townhouse (a terraced row), mall (strip mall or
+  shopping plaza) or generic for anything else. It changes no geometry, but it lets the search try that
+  type's details below, so set it whenever the building clearly is one of these.
 - Building types (all optional; leave them at their defaults when the image does not show them):
   houses: porch (covered, on posts, in front of the door), front_steps (a stoop up to a raised door),
   bay_windows (angled bays beside the door; bay_full_height for every storey), garage_door, and
@@ -53,7 +56,8 @@ You are the MASSING agent. Decide the building's overall form: how many masses, 
 storey counts, stacking and roof shapes, plus storey heights and the colour palette. Facade and roof
 details are decided later by another agent, so ignore windows, doors and ornaments for now.
 Work from the silhouette: count distinct volumes, compare their heights in storeys, and identify
-each roof type."""
+each roof type. Name the building_type: a townhouse row is ONE mass (its houses become units later), a
+strip mall is usually one long low mass (plus an anchor store), a shopping plaza a U of low wings."""
 
 MASSING_CRITIC_SYSTEM = CONVENTIONS + """
 You are the MASSING critic. You see the goal and a render of the current massing with all details
