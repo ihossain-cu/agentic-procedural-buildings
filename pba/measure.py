@@ -308,3 +308,23 @@ def detail_error(render_path: str | Path, target_path: str | Path, sigma: float 
     if not union.any():
         return 0.0
     return float(np.abs(a - b).mean(axis=-1)[union].mean())
+
+
+def region_compare(render_path: str | Path, target_path: str | Path, region: np.ndarray,
+                   sigma: float = 1.5) -> dict:
+    """Silhouette IoU and detail_error restricted to a region (a boolean mask the size of the render).
+
+    Used by the roof search with camera.roof_region_mask: comparing only where one mass's roof can
+    appear keeps footprint and wall errors elsewhere in the image from deciding the roof type.
+    An empty region (nothing of either image inside it) gives iou 1 and detail_error 0."""
+    with Image.open(render_path) as r:
+        size = r.size
+    a, ma = _on_white(render_path)
+    b, mb = _on_white(target_path, size)
+    a = ndimage.gaussian_filter(a, sigma=(sigma, sigma, 0))
+    b = ndimage.gaussian_filter(b, sigma=(sigma, sigma, 0))
+    union, inter = (ma | mb) & region, (ma & mb) & region
+    if not union.any():
+        return {"iou": 1.0, "detail_error": 0.0}
+    return {"iou": float(inter.sum() / union.sum()),
+            "detail_error": float(np.abs(a - b).mean(axis=-1)[union].mean())}

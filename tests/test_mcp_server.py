@@ -119,3 +119,20 @@ def test_score_variants_ranks_candidates(runner):
     assert out[1]["iou"] == pytest.approx(1.0) and out[1]["detail_error"] == pytest.approx(0.0)
     assert out[0]["iou"] < 1.0 and out[0]["detail_error"] > 0
     assert out[2]["ok"] is False
+
+
+def test_score_variants_roof_region(runner):
+    pitched = {**GOOD, "masses": [{**GOOD["masses"][0], "roof": {"type": "gable", "height": 3.0}}]}
+
+    async def body(tools):
+        target = (await tools.call("render_building", {"spec": GOOD, "views": ["front"]}))["renders"]["front"]
+        return await tools.call("score_variants", {"specs": [GOOD, pitched], "target_images": {"front": target},
+                                                   "roof_region_mass": 0}), \
+            await tools.call("score_variants", {"specs": [GOOD], "target_images": {"front": target},
+                                                "roof_region_mass": 3})
+
+    out, bad = run(body, runner)
+    same, other = out["results"]
+    assert same["roof_iou"] == pytest.approx(1.0) and same["roof_detail_error"] == pytest.approx(0.0)
+    assert 0.0 <= other["roof_iou"] <= 1.0 and other["roof_detail_error"] >= 0.0   # FakeRunner draws no roofs
+    assert bad["results"][0]["ok"] is False and "not a mass index" in bad["results"][0]["errors"][0]

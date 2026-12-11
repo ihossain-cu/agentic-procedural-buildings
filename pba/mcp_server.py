@@ -28,10 +28,12 @@ import re
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
+from PIL import Image
 from mcp.types import ToolAnnotations
 
 from .blender_runner import VIEWS, BlenderError, BlenderRunner, render_many
-from .measure import describe_layout, detail_error, diagnose, layout_distance, window_layout
+from .camera import roof_region_mask
+from .measure import describe_layout, detail_error, diagnose, layout_distance, region_compare, window_layout
 from .metrics import compare_images
 from .spec import BuildingSpec, validate_spec
 
@@ -44,6 +46,11 @@ def _inside(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _width(path: str) -> int:
+    with Image.open(path) as im:
+        return im.size[0]
 
 
 def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = None) -> MCPServer:
@@ -134,7 +141,8 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
     def score_variants(specs: list[dict], target_images: dict[str, str], massing_only: bool = False,
-                       resolution: int = 512, count_windows: bool = False) -> dict:
+                       resolution: int = 512, count_windows: bool = False,
+                       roof_region_mass: int | None = None) -> dict:
         """Render each candidate spec and score it against the target images (keys: 'front', 'three_quarter').
 
         Per candidate: mean silhouette IoU, mean detail_error (blurred colour difference, lower is better),
@@ -142,6 +150,8 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
         by testing them instead of guessing. With count_windows=true, each result also carries the window
         rows detected in its front view and their distance to the target's (0 = same layout; counts
         and window positions both count, so a partly hidden facade still has a measurable distance).
+        With roof_region_mass=i, each result also carries roof_iou and roof_detail_error: the same two
+        measures inside the region where mass i's roof can appear (used to compare roof types).
         At most 40 candidates per call."""
         if not specs or len(specs) > 40:
             return {"ok": False, "errors": ["give between 1 and 40 specs"]}
@@ -170,7 +180,7 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
                                         resolution=resolution, massing_only=massing_only))
             except BlenderError as exc:
                 rendered = [exc] * len(parsed_specs)
-            for (k, _), res in zip(parsed_specs, rendered):
+            for (k, parsed), res in zip(parsed_specs, rendered):
                 if isinstance(res, Exception):
                     results[k] = {"ok": False, "errors": [str(res)]}
                     continue
@@ -179,6 +189,16 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
                 mean = lambda key: round(sum(p[key] for p in per.values()) / len(per), 5)
                 results[k] = {"ok": True, "iou": mean("iou"), "score": mean("score"),
                               "detail_error": mean("detail_error"), "renders": res.renders, "per_view": per}
+                if roof_region_mass is not None:
+                    shown = parsed.massing_only() if massing_only else parsed
+                    if not 0 <= roof_region_mass < len(shown.masses):
+                        results[k] = {"ok": False, "errors": [f"roof_region_mass {roof_region_mass} is not a mass index"]}
+                        continue
+                    reg = [region_compare(res.renders[v], t,
+                                          roof_region_mask(shown, roof_region_mass, v, _width(res.renders[v])))
+                           for v, t in targets.items()]
+                    results[k]["roof_iou"] = round(sum(r["iou"] for r in reg) / len(reg), 5)
+                    results[k]["roof_detail_error"] = round(sum(r["detail_error"] for r in reg) / len(reg), 5)
                 if count_windows and "front" in targets:
                     lay = window_layout(res.renders["front"])
                     results[k]["window_signature"] = lay["signature"]
