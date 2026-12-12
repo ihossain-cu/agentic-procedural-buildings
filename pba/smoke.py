@@ -9,7 +9,8 @@ storefronts, cornices, floor bands, pilasters, balconies, dormers, chimneys and
 rooftop units. Then four building types (TYPE_EXAMPLES) that use the newer details:
 porches, front steps, bay windows, garage doors, units with party walls, shop canopies and
 sign bands, glazed fronts, and wings whose facade faces a courtyard. Then the shaped footprints
-(SHAPE_EXAMPLES): chamfered and rounded corners, a polygon tower, a rotunda and a courtyard block.
+(SHAPE_EXAMPLES): chamfered and rounded corners, polygons, circles and a courtyard block, with
+hip roofs round polygons, a dome and a spire.
 Open the PNGs to confirm the geometry looks right.
 """
 
@@ -190,6 +191,35 @@ SHAPE_EXAMPLES = {
         "details": [
             {"facade": facade(10, cornice=True, floor_bands=True), "has_door": True, "door_width": 2.4, "chimneys": 2},
             {"facade": facade(1)},
+        ],
+    },
+    "domed_rotunda": {   # a round hall with a dome, entered through a rectangular front block
+        "palette": {"wall": "#ece6da", "roof": "#5e7f73", "trim": "#ffffff"},
+        "masses": [
+            {"name": "rotunda", "y": 4, "width": 18, "depth": 18, "num_floors": 2, "shape": {"kind": "circle"},
+             "roof": {"type": "dome", "height": 8}},
+            {"name": "entrance", "y": -6.5, "width": 10, "depth": 5, "num_floors": 2,
+             "roof": {"type": "flat", "parapet_height": 0.8}},
+        ],
+        "details": [
+            {"facade": facade(5, w=1.0, h=1.8, cornice=True)},
+            {"facade": facade(2, h=1.8, cornice=True), "has_door": True, "door_width": 2.0, "door_height": 2.8},
+        ],
+    },
+    "chapel": {          # a nave with a gable roof, an octagonal tower with a spire, an apse with a dome
+        "palette": {"wall": "#d9d2c3", "roof": "#4b4f58", "trim": "#f2efe6", "door": "#5a3825"},
+        "masses": [
+            {"name": "nave", "y": 4.5, "width": 12, "depth": 22, "num_floors": 2,
+             "roof": {"type": "gable", "height": 5.0, "ridge_axis": "y"}},
+            {"name": "tower", "y": -9.0, "width": 6, "depth": 6, "num_floors": 5,
+             "shape": {"kind": "polygon", "sides": 8}, "roof": {"type": "spire", "height": 9.5}},
+            {"name": "apse", "y": 16.0, "width": 8, "depth": 8, "num_floors": 1, "shape": {"kind": "polygon", "sides": 6},
+             "roof": {"type": "hip", "height": 2.5}},
+        ],
+        "details": [
+            {"facade": facade(3, w=1.0, h=1.6)},
+            {"facade": facade(1, w=0.8, h=1.4), "has_door": True, "door_width": 1.1, "door_height": 2.6},
+            {"facade": facade(1, w=0.8, h=1.6)},
         ],
     },
 }

@@ -110,6 +110,17 @@ class Geometry:
                (p[0] + tx * c + nx * out1, p[1] + ty * c + ny * out1), (p[0] + tx * a + nx * out1, p[1] + ty * a + ny * out1)]
         self.extrude(name, pts[::-1], z0, z1, mat)    # counter-clockwise seen from above
 
+    def solid(self, name, verts, faces, mat):
+        """A closed solid whose faces are already wound counter-clockwise seen from outside (non-convex
+        roofs: onion domes, the roof round a courtyard). Nothing is re-wound."""
+        base, f0 = len(self.verts), len(self.faces)
+        self.verts += [tuple(v) for v in verts]
+        for f in faces:
+            self.faces.append(tuple(base + i for i in f))
+            self.face_materials.append(_MAT[mat])
+        self.parts += 1
+        self.part_ranges.append((base, len(self.verts), f0, len(self.faces)))
+
     def poly(self, name, verts, faces, mat):
         """A closed convex polyhedron (roofs). Faces are re-wound so normals point outward."""
         n = len(verts)
@@ -502,6 +513,9 @@ def build_roof(b, m, stats):
             faces = [(0, 1, 4), (2, 3, 5), (1, 2, 5, 4), (3, 0, 4, 5), (0, 3, 2, 1)]
         b.poly(f"m{i}_roof", verts, faces, "roof")
         roof_top = rz
+    elif t in ("dome", "spire"):   # on a (near-square) rectangle: the same builders as shaped masses
+        centred_roof(b, m, fp.outline(None, cx, cy, w, d))
+        roof_top = z0 + h
     else:  # mansard: steep sides rising h, inset, flat top
         X, Y = w / 2 + 0.1, d / 2 + 0.1
         inset = min(0.25 * min(w, d), 2.0, h * 0.6)
@@ -704,6 +718,143 @@ def build_shaped_mass(b, m, stats):
     build_shaped_roof(b, m, outline, court, stats)
 
 
+
+# ------------------------------------------------------------ roofs on any convex outline
+DOME_RINGS = 8
+
+
+def _clip(poly, a, b, c, eps=1e-9):
+    """Keep the part of a convex polygon where a x + b y + c <= 0 (Sutherland-Hodgman, one half-plane)."""
+    out = []
+    n = len(poly)
+    for k in range(n):
+        p, q = poly[k], poly[(k + 1) % n]
+        fp_, fq = a * p[0] + b * p[1] + c, a * q[0] + b * q[1] + c
+        if fp_ <= eps:
+            out.append(p)
+        if (fp_ < -eps and fq > eps) or (fp_ > eps and fq < -eps):
+            t = fp_ / (fp_ - fq)
+            out.append((p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])))
+    return out
+
+
+def hip_faces(eave):
+    """The hip roof of a convex outline in which every eave rises at the same pitch: the straight skeleton.
+
+    Over a convex outline the roof height at a point is proportional to its distance from the nearest eave
+    line, so the face rising from eave i is the part of the outline closer to line i than to any other
+    line: the outline clipped by one half-plane per other edge. Returns ([(edge, [(x, y), ...])], depth),
+    where depth(i, p) is p's distance in from eave i; a regular polygon gives a pyramid."""
+    lines = [(nx, ny, nx * p[0] + ny * p[1]) for p, q, ln, (nx, ny) in fp.edges(eave)]
+    faces = []
+    for i, (nxi, nyi, ci) in enumerate(lines):
+        poly = list(eave)
+        for j, (nxj, nyj, cj) in enumerate(lines):
+            if j != i:          # keep depth_i <= depth_j, i.e. (n_j - n_i) . p + c_i - c_j <= 0
+                poly = _clip(poly, nxj - nxi, nyj - nyi, ci - cj)
+                if len(poly) < 3:
+                    break
+        if len(poly) >= 3 and fp.area(poly) > 1e-9:
+            faces.append((i, poly))
+    return faces, (lambda i, p: lines[i][2] - lines[i][0] * p[0] - lines[i][1] * p[1])
+
+
+def _merge(points, tol=1e-6):
+    """Index points, merging any closer than tol (shared skeleton nodes computed from different faces)."""
+    uniq, index = [], []
+    for p in points:
+        for k, u in enumerate(uniq):
+            if abs(u[0] - p[0]) <= tol and abs(u[1] - p[1]) <= tol:
+                index.append(k)
+                break
+        else:
+            index.append(len(uniq))
+            uniq.append(p)
+    return uniq, index
+
+
+def convex_hip_roof(b, m, outline):
+    """Hip roof over a convex shaped outline (chamfered or rounded corners, polygons, circles), with eaves
+    OVERHANG out from the walls and its highest point roof.height above them."""
+    i, z0, h = m["index"], m["wall_top"], m["roof"]["height"]
+    eave = fp.offset(outline, OVERHANG)
+    faces, depth = hip_faces(eave)
+    top = max(depth(k, p) for k, poly in faces for p in poly)
+    pts = [p for _, poly in faces for p in poly]
+    uniq, index = _merge(pts)
+    zs = [None] * len(uniq)
+    flat_faces, at = [], 0
+    for k, poly in faces:
+        f = []
+        for p in poly:
+            v = index[at]
+            at += 1
+            if zs[v] is None:
+                zs[v] = z0 + h * max(depth(k, p), 0.0) / top
+            if not f or f[-1] != v:
+                f.append(v)
+        if len(f) > 1 and f[0] == f[-1]:
+            f.pop()
+        if len(set(f)) >= 3:
+            flat_faces.append(tuple(f))
+    eave_idx = [_merge(uniq + [p])[1][-1] for p in eave]
+    assert max(eave_idx) < len(uniq), "every eave corner is a corner of its hip face"
+    verts = [(x, y, z) for (x, y), z in zip(uniq, zs)]
+    b.poly(f"m{i}_roof", verts, flat_faces + [tuple(reversed(eave_idx))], "roof")
+
+
+def courtyard_hip_roof(b, m, outline, court):
+    """A hip roof running round a courtyard: the ridge follows the middle of the ring of wings, with hips
+    at the outer corners and valleys at the court's corners. The wings are all equally wide, so the ridge
+    is the court grown by half a wing."""
+    i, z0, h = m["index"], m["wall_top"], m["roof"]["height"]
+    wing = fp.wing_width(m["shape"], m["width"], m["depth"])
+    outer, inner, ridge = fp.offset(outline, OVERHANG), fp.offset(court, -OVERHANG), fp.offset(court, wing / 2)
+    verts = [(x, y, z0) for x, y in outer] + [(x, y, z0) for x, y in inner] + [(x, y, z0 + h) for x, y in ridge]
+    faces = []
+    for k in range(4):
+        k1 = (k + 1) % 4
+        faces += [(k, k1, 8 + k1, 8 + k),                 # outer slope
+                  (8 + k, 8 + k1, 4 + k1, 4 + k),         # slope down into the court
+                  (k1, k, 4 + k, 4 + k1)]                 # underside of the eaves ring
+    b.solid(f"m{i}_roof", verts, faces, "roof")
+
+
+def dome_profile(kind, t):
+    """(radius as a share of the base, height as a share of the rise) at parameter t in [0, 1)."""
+    if kind == "onion":
+        return (1.0 + 0.3 * math.sin(math.pi * min(t / 0.7, 1.0))) * (1.0 - t ** 2.2), t
+    if kind == "pointed":
+        return 1.0 - t ** 1.7, t
+    a = t * math.pi / 2                                    # round: a quarter circle in profile
+    return math.cos(a), math.sin(a)
+
+
+def centred_roof(b, m, outline):
+    """Roofs that rise to one point over the middle of the box: a dome (rings of the outline scaled down
+    along a round, onion or pointed profile) or a spire (straight to the point: a cone over a circle, a
+    pyramid over anything else)."""
+    i, cx, cy, z0, r = m["index"], m["x"], m["y"], m["wall_top"], m["roof"]
+    h = r["height"]
+    eave = fp.offset(outline, 0.1 if r["type"] == "dome" else 0.15)
+    n = len(eave)
+    apex = (cx, cy, z0 + h)
+    if r["type"] == "spire":
+        b.poly(f"m{i}_roof", [(x, y, z0) for x, y in eave] + [apex],
+               [tuple(range(n - 1, -1, -1))] + [(k, (k + 1) % n, n) for k in range(n)], "roof")
+        return
+    rings = [dome_profile(r.get("profile") or "round", j / DOME_RINGS) for j in range(DOME_RINGS)]
+    verts = [(cx + s * (x - cx), cy + s * (y - cy), z0 + zf * h) for s, zf in rings for x, y in eave] + [apex]
+    top = len(verts) - 1
+    faces = [tuple(range(n - 1, -1, -1))]
+    for j in range(DOME_RINGS - 1):
+        a, c = j * n, (j + 1) * n
+        faces += [(a + k, a + (k + 1) % n, c + (k + 1) % n, c + k) for k in range(n)]
+    last = (DOME_RINGS - 1) * n
+    faces += [(last + k, last + (k + 1) % n, top) for k in range(n)]
+    b.solid(f"m{i}_roof", verts, faces, "roof")
+
+
 def _roof_spot(outline, cx, cy, u, v, margin):
     """(cx + u, cy + v), pulled towards the centre until it lies `margin` inside the outline."""
     for _ in range(8):
@@ -714,16 +865,27 @@ def _roof_spot(outline, cx, cy, u, v, margin):
 
 
 def build_shaped_roof(b, m, outline, court, stats):
-    """Roofs of shaped masses. This version builds flat roofs (a parapet following the outline and the
-    court); the validator rejects other roof types on shaped masses."""
+    """Roofs of shaped masses: flat (a parapet following the outline and the
+    court), hip (on any convex outline, or round a courtyard), dome and spire. The validator rejects gable and
+    mansard roofs on shaped masses."""
     i, cx, cy, w, d = m["index"], m["x"], m["y"], m["width"], m["depth"]
     z0, r = m["wall_top"], m["roof"]
     ph, th = r["parapet_height"], 0.25
-    if ph > 0:
-        b.extrude(f"m{i}_par", outline, z0, z0 + ph, "wall", hole=fp.offset(outline, -th))
-        if court:
-            b.extrude(f"m{i}_par_court", fp.offset(court, th), z0, z0 + ph, "wall", hole=court)
-    roof_top = z0 + ph
+    if r["type"] == "flat":
+        if ph > 0:
+            b.extrude(f"m{i}_par", outline, z0, z0 + ph, "wall", hole=fp.offset(outline, -th))
+            if court:
+                b.extrude(f"m{i}_par_court", fp.offset(court, th), z0, z0 + ph, "wall", hole=court)
+        roof_top = z0 + ph
+    elif r["type"] == "hip" and court:
+        courtyard_hip_roof(b, m, outline, court)
+        roof_top = z0 + r["height"]
+    elif r["type"] == "hip":
+        convex_hip_roof(b, m, outline)
+        roof_top = z0 + r["height"]
+    else:
+        centred_roof(b, m, outline)
+        roof_top = z0 + r["height"]
     if court:          # chimneys and rooftop units sit on the back wing, not over the court
         wing = fp.wing_width(m["shape"], w, d)
         yv, spread = d / 2 - wing / 2, 0.6 * w

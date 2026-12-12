@@ -38,6 +38,8 @@ class RoofType(str, Enum):
     gable = "gable"
     hip = "hip"
     mansard = "mansard"
+    dome = "dome"
+    spire = "spire"
 
 
 class Axis(str, Enum):
@@ -46,6 +48,7 @@ class Axis(str, Enum):
 
 
 PITCHED = (RoofType.gable, RoofType.hip, RoofType.mansard)
+CENTRED = (RoofType.dome, RoofType.spire)          # rise to one central point (version 12)
 
 
 # --------------------------------------------------------------------------- models
@@ -54,6 +57,8 @@ class RoofSpec(BaseModel):
     height: float = Field(0.0, ge=0.0, le=10.0, description="Rise above the walls (gable, hip, mansard).")
     ridge_axis: Axis = Field(Axis.x, description="Gable only: x = ridge parallel to the front, y = gable end faces the front.")
     parapet_height: float = Field(0.6, ge=0.0, le=1.5, description="Flat roofs only.")
+    profile: Optional[Literal["round", "onion", "pointed"]] = Field(
+        None, description="Dome only: round (hemispherical), onion (bulging, with a point) or pointed; null = round.")
 
 
 class ShapeSpec(BaseModel):
@@ -267,8 +272,15 @@ class BuildingSpec(BuildingSpecFields):
                 ms[j].on_top_of is None and _overlap_or_touch(_rect(m), _rect(ms[j])) for j in range(i)
             ):
                 errs.append(f"{tag}: ground masses must touch or overlap an earlier ground mass")
-            if m.roof.type in PITCHED and m.roof.height < 0.5:
+            if (m.roof.type in PITCHED or m.roof.type in CENTRED) and m.roof.height < 0.5:
                 errs.append(f"{tag}: {m.roof.type.value} roof needs roof.height >= 0.5")
+            if m.roof.type == RoofType.dome and m.roof.height > 0.8 * min(m.width, m.depth):
+                errs.append(f"{tag}: a dome can rise at most 0.8 x the smaller footprint side ({0.8 * min(m.width, m.depth):.1f} m)")
+            if m.roof.type == RoofType.dome and abs(m.width - m.depth) > 0.25 * max(m.width, m.depth) and not m.is_shaped():
+                errs.append(f"{tag}: a dome needs a roughly square footprint (width and depth within 25%), or a circle "
+                            f"or polygon shape")
+            if m.roof.profile is not None and m.roof.type != RoofType.dome:
+                errs.append(f"{tag}: roof.profile is for domes only; set it to null")
             if m.roof.type == RoofType.mansard and m.roof.height > 0.6 * min(m.width, m.depth):
                 errs.append(f"{tag}: mansard roof.height must be at most 0.6 x the smaller footprint side")
             if m.is_shaped():
@@ -286,9 +298,13 @@ class BuildingSpec(BuildingSpecFields):
         """Shaped footprints: roof, facade direction, court size, and front details that need a straight front."""
         m, d, f = self.masses[i], self.details[i], self.details[i].facade
         kind, errs = m.shape.kind, []
-        if m.roof.type != RoofType.flat:
-            errs.append(f"{tag}: a {kind} footprint takes a flat roof in this version; set roof.type to flat "
-                        f"(or shape to null for a {m.roof.type.value} roof)")
+        if m.roof.type in (RoofType.gable, RoofType.mansard):
+            errs.append(f"{tag}: a {kind} footprint cannot take a {m.roof.type.value} roof; use flat, hip, dome or spire "
+                        f"(or shape null for a {m.roof.type.value} roof)")
+        if kind == "courtyard" and m.roof.type in CENTRED:
+            errs.append(f"{tag}: a courtyard cannot take a {m.roof.type.value} roof (it has an open middle); use flat or hip")
+        if d.dormers:
+            errs.append(f"{tag}: dormers are not built on {kind} footprints yet; set dormers to 0")
         if d.facade_side != "front":
             errs.append(f"{tag}: facade_side must be 'front' on a {kind} footprint; turn the building with its "
                         f"shape instead")
@@ -485,6 +501,8 @@ class BuildingSpec(BuildingSpecFields):
                                   front_run=list(run) if run else None)
             else:                                   # absent for rectangles: the payload stays as it was
                 masses[-1].pop("shape", None)
+            if masses[-1]["roof"].get("profile") is None:
+                masses[-1]["roof"].pop("profile", None)
         out = {"palette": self.palette.model_dump(), "masses": masses, "placement": self.placement.model_dump()}
         if self.finish is not None:                     # absent without a finish: the payload stays as it was
             out["finish"] = self.finish.model_dump()
