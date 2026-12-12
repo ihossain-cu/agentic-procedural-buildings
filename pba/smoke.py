@@ -225,12 +225,37 @@ SHAPE_EXAMPLES = {
 }
 
 
+COLUMN_EXAMPLES = {
+    "town_hall": {       # a classical portico rising through two storeys, under a pediment
+        "palette": {"wall": "#e4dccb", "roof": "#5b5b5b", "trim": "#ffffff", "door": "#4a3524"},
+        "masses": [{"name": "hall", "width": 26, "depth": 16, "num_floors": 2, "roof": {"type": "hip", "height": 4.0}}],
+        "details": [{"facade": facade(7, h=1.8, cornice=True), "has_door": True, "door_width": 2.0, "door_height": 2.8,
+                     "front_steps": 3, "portico": {"columns": 6, "style": "classical", "storeys": 2,
+                                                   "width_fraction": 0.55, "depth": 3.5}}],
+    },
+    "arcade_street": {   # shops behind a colonnade, oriels above
+        "palette": {"wall": "#c9a27e", "roof": "#4a4a4a", "trim": "#efe6d6"},
+        "masses": [{"name": "block", "width": 24, "depth": 12, "num_floors": 4, "roof": {"type": "flat"}}],
+        "details": [{"facade": facade(6, storefront=True, cornice=True), "units": 3, "has_door": True, "door_position": "left",
+                     "colonnade": "square", "bay_windows": 1, "bay_start_floor": 1, "bay_full_height": True,
+                     "bay_shape": "box"}],
+    },
+    "bay_house": {       # round bays rising through both storeys, a small flat-topped portico
+        "palette": {"wall": "#a9b8c2", "roof": "#34495e", "trim": "#f5f5f5"},
+        "masses": [{"name": "house", "width": 13, "depth": 10, "num_floors": 2, "roof": {"type": "gable", "height": 3.5}}],
+        "details": [{"facade": facade(3), "has_door": True, "door_position": "left", "bay_windows": 1,
+                     "bay_shape": "round", "bay_full_height": True,
+                     "portico": {"columns": 2, "style": "square", "pediment": False, "width_fraction": 0.35, "depth": 1.8}}],
+    },
+}
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--massing-only", action="store_true")
     args = p.parse_args()
     runner = BlenderRunner(Path("workspace"))
-    for name, data in {**EXAMPLES, **TYPE_EXAMPLES, **SHAPE_EXAMPLES}.items():
+    for name, data in {**EXAMPLES, **TYPE_EXAMPLES, **SHAPE_EXAMPLES, **COLUMN_EXAMPLES}.items():
         spec = BuildingSpec.model_validate(data)
         suffix = "_massing" if args.massing_only else ""
         res = runner.render(spec, views=["front", "three_quarter"], resolution=512,

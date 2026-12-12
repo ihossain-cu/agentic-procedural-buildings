@@ -286,7 +286,7 @@ def build_mass(b, m, stats):
                          m.get("garage_door", False), porch["width_fraction"] if porch else None, m.get("bay_windows", 0))
     lv = ground_front_levels(m["floor_heights"][0], m["door_height"], m.get("front_steps", 0), porch is not None,
                              f["storefront"], f.get("sign_band", False), f.get("canopy", False))
-    bay_floors = (len(m["floor_heights"]) if m.get("bay_full_height") else 1) if plan["bays"] else 0
+    bay_floors = bay_rows(m, plan)
 
     b.box(f"m{i}_body", (cx, cy, (z0 + top) / 2), (w, d, top - z0), "wall")
 
@@ -316,6 +316,10 @@ def build_mass(b, m, stats):
         build_entrances(b, m, plan, lv, stats)
     for j, bx in enumerate(plan["bays"]):
         build_bay(b, m, bx, j, bay_floors, stats)
+    if m.get("portico") and plan["doors"]:
+        build_portico(b, m, plan, lv, w, cx, stats)
+    if m.get("colonnade"):
+        build_colonnade(b, m, w, cx, stats)
 
     # facade articulation
     if f["floor_bands"]:
@@ -364,7 +368,7 @@ def front_floor(b, m, plan, lv, xs, w, k, zb, fh, bay_floors, stats, back=None):
     for x in xs:
         on_door = k == 0 and m["is_ground"] and (any(abs(x - dx) - ww / 2 < door_half for dx in plan["doors"])
                                                  or any(abs(x - gx) - ww / 2 < gar_half for gx in plan["garages"]))
-        on_bay = k < bay_floors and any(abs(x - bx) < 1e-6 for bx in plan["bays"])
+        on_bay = k in bay_floors and any(abs(x - bx) < 1e-6 for bx in plan["bays"])
         if shop:
             gw, gh = 0.85 * w / n, (lv["glass_top"] - 0.4 if f.get("sign_band") else fh - 0.9)
             # cut the shop window around the doors instead of dropping it
@@ -413,6 +417,8 @@ def build_entrances(b, m, plan, lv, stats):
     i, cy, d = m["index"], m["y"], m["depth"]
     front = cy - d / 2
     porch, rise, nst = m.get("porch"), lv["rise"], m.get("front_steps", 0)
+    if m.get("portico"):
+        return                       # the portico builds its own raised floor and steps
     for j, dx in enumerate(plan["doors"]):
         if porch:
             a, c = plan["porches"][j]
@@ -443,22 +449,163 @@ def build_entrances(b, m, plan, lv, stats):
         stats["steps"] = stats.get("steps", 0) + max(0, nst - 1)
 
 
-def build_bay(b, m, bx, j, floors, stats):
+def bay_rows(m, plan):
+    """The storeys a mass's bay windows span: the ground floor only, or every storey (bay_full_height),
+    starting from bay_start_floor for an oriel that begins on an upper storey."""
+    if not plan["bays"]:
+        return range(0)
+    start = m.get("bay_start_floor") or 0
+    return range(start, len(m["floor_heights"]) if m.get("bay_full_height") else start + 1)
+
+
+def _bay_span(m, rows):
+    zb0 = m["floor_bottoms"][rows.start]
+    k = rows.stop - 1
+    return zb0, m["floor_bottoms"][k] + m["floor_heights"][k] - 0.25
+
+
+def build_bay(b, m, bx, j, rows, stats):
+    """A bay window standing out from the front wall over the storeys in rows: angled (45-degree sides,
+    the default), box (square sides) or round (a half-octagon). An oriel (bay_start_floor > 0) starts
+    on an upper storey and stands on a corbel."""
+    shape = m.get("bay_shape") or "angled"
+    if shape == "angled":
+        _angled_bay(b, m, bx, j, rows, stats)
+    else:
+        _shaped_bay(b, m, bx, j, rows, shape, stats)
+    if rows.start > 0:              # oriel: a stepped corbel under it
+        i, front = m["index"], m["y"] - m["depth"] / 2
+        hb, z = bay_width(m["facade"]["window_width"]) / 2, m["floor_bottoms"][rows.start]
+        for q, (inset, depth) in enumerate(((0.0, BAY_PROJECT), (0.25, 0.5 * BAY_PROJECT))):
+            b.box(f"m{i}_corbel_{j}_{q}", (bx, front - depth / 2, z - 0.2 * q - 0.1), (2 * (hb - inset), depth, 0.2), "trim")
+    stats["bay_windows"] = stats.get("bay_windows", 0) + 1
+
+
+def _shaped_bay(b, m, bx, j, rows, shape, stats):
+    i, f = m["index"], m["facade"]
+    ww, wh, sill = f["window_width"], f["window_height"], f["window_sill_height"]
+    front, p = m["y"] - m["depth"] / 2, BAY_PROJECT
+    hb = bay_width(ww) / 2
+    if shape == "box":
+        outline = [(bx - hb, front + 0.01), (bx - hb, front - p), (bx + hb, front - p), (bx + hb, front + 0.01)]
+    else:                           # round: half an octagon, as deep as a third of its width
+        depth = max(p, 0.6 * hb)
+        outline = [(bx - hb, front + 0.01)] + [(bx - hb * math.cos(math.pi * q / 4), front - depth * math.sin(math.pi * q / 4))
+                                               for q in range(1, 4)] + [(bx + hb, front + 0.01)]
+    zb0, z1 = _bay_span(m, rows)
+    b.extrude(f"m{i}_bay_{j}", outline, zb0, z1, "wall")
+    b.extrude(f"m{i}_bay_cap_{j}", fp.offset(outline, 0.1), z1, z1 + 0.15, "trim")
+    faces = [(outline[q], outline[q + 1]) for q in range(len(outline) - 1)]
+    for k in rows:
+        zc = m["floor_bottoms"][k] + sill + wh / 2
+        for q, (a, c) in enumerate(faces):
+            ln = math.hypot(c[0] - a[0], c[1] - a[1])
+            width = min(ww, 0.7 * ln)
+            if width < 0.3:
+                continue
+            b.panel(f"m{i}_bayw_{j}_{k}_{q}", a, c, ln / 2, width, zc - wh / 2, zc + wh / 2,
+                    PROTRUDE - 0.05, PROTRUDE + 0.05, "window")
+            stats["windows"] += 1
+
+
+# ------------------------------------------------------------ porticos and colonnades
+def column_size(height):
+    """Column diameter for a column this tall (about a tenth of its height, 0.35-1.0 m)."""
+    return min(max(0.1 * height, 0.35), 1.0)
+
+
+def build_column(b, name, x, y, z0, z1, style):
+    """One column: a square pier, a round (8-sided) shaft, or a classical 12-sided shaft on a square
+    base under a square capital."""
+    dia = column_size(z1 - z0)
+    if style == "square":
+        b.box(name, (x, y, (z0 + z1) / 2), (dia, dia, z1 - z0), "trim")
+        return
+    sides, r = (12, 0.45 * dia) if style == "classical" else (8, 0.5 * dia)
+    ring = [(x + r * math.cos(2 * math.pi * (q + 0.5) / sides), y + r * math.sin(2 * math.pi * (q + 0.5) / sides))
+            for q in range(sides)]
+    if style == "classical":
+        cap = 0.08 * (z1 - z0)
+        b.box(name + "_base", (x, y, z0 + cap / 2), (1.3 * dia, 1.3 * dia, cap), "trim")
+        b.box(name + "_capital", (x, y, z1 - cap / 2), (1.3 * dia, 1.3 * dia, cap), "trim")
+        z0, z1 = z0 + cap, z1 - cap
+    b.extrude(name, ring, z0, z1, "trim")
+
+
+def portico_plan(m, door_x, front_len, front_cx):
+    """(x0, x1, column xs, column height, entablature z) of a portico centred on the door, kept on the front."""
+    pt = m["portico"]
+    lo, hi = front_cx - front_len / 2 + 0.1, front_cx + front_len / 2 - 0.1
+    pw = min(pt["width_fraction"] * front_len, hi - lo)
+    x0 = min(max(door_x - pw / 2, lo), hi - pw)
+    top = m["floor_bottoms"][pt["storeys"] - 1] + m["floor_heights"][pt["storeys"] - 1]
+    ent = 0.6
+    dia = column_size(top - ent - m["floor_bottoms"][0])
+    xs = [x0 + dia / 2 + 0.1 + q * (pw - dia - 0.2) / (pt["columns"] - 1) for q in range(pt["columns"])]
+    return x0, x0 + pw, xs, top - ent, ent
+
+
+def build_portico(b, m, plan, lv, front_len, front_cx, stats):
+    """A portico in front of the door: a row of columns carrying an entablature, under a pediment (a low
+    triangular gable facing the front) or a flat top, on a raised floor with steps across its width."""
+    i, pt = m["index"], m["portico"]
+    front = m["y"] - m["depth"] / 2
+    x0, x1, xs, z_ent, ent = portico_plan(m, plan["doors"][0], front_len, front_cx)
+    pd, deck = pt["depth"], max(lv["door_base"], 0.15)
+    dia = column_size(z_ent - deck)
+    y_col = front - pd + dia / 2 + 0.1
+    b.box(f"m{i}_portico_floor", ((x0 + x1) / 2, front - pd / 2, deck / 2), (x1 - x0, pd, deck), "trim")
+    for q, x in enumerate(xs):
+        build_column(b, f"m{i}_col_{q}", x, y_col, deck, z_ent, pt["style"])
+    b.box(f"m{i}_entablature", ((x0 + x1) / 2, front - pd / 2 - 0.05, z_ent + ent / 2), (x1 - x0, pd + 0.1, ent), "trim")
+    if pt["pediment"]:
+        z, h, yo = z_ent + ent, 0.22 * (x1 - x0), front - pd - 0.05
+        verts = [(x0, yo, z), (x1, yo, z), ((x0 + x1) / 2, yo, z + h), (x0, front, z), (x1, front, z), ((x0 + x1) / 2, front, z + h)]
+        b.poly(f"m{i}_pediment", verts, [(0, 1, 2), (3, 5, 4), (0, 3, 4, 1), (1, 4, 5, 2), (2, 5, 3, 0)], "trim")
+    nst = m.get("front_steps", 0)
+    for q in range(1, nst):           # steps across the portico's width, down from its raised floor
+        h = lv["rise"] - q * STEP_RISE
+        b.box(f"m{i}_pstep_{q}", ((x0 + x1) / 2, front - pd - (q - 0.5) * STEP_TREAD, h / 2), (x1 - x0, STEP_TREAD, h), "trim")
+    stats["steps"] = stats.get("steps", 0) + max(0, nst - 1)
+    stats["porticos"] = stats.get("porticos", 0) + 1
+
+
+COLONNADE_DEPTH, COLONNADE_BAY = 2.6, 3.2
+
+
+def build_colonnade(b, m, front_len, front_cx, stats):
+    """A covered walk along the whole ground-floor front: columns about COLONNADE_BAY metres apart
+    carrying a slab, COLONNADE_DEPTH deep (an arcade without arches)."""
+    i = m["index"]
+    front = m["y"] - m["depth"] / 2
+    gfh = m["floor_heights"][0]
+    slab = 0.4
+    n = max(2, round(front_len / COLONNADE_BAY) + 1)
+    dia = column_size(gfh - slab)
+    x0 = front_cx - front_len / 2
+    y_col = front - COLONNADE_DEPTH + dia / 2 + 0.05
+    for q in range(n):
+        x = x0 + dia / 2 + 0.05 + q * (front_len - dia - 0.1) / (n - 1)
+        build_column(b, f"m{i}_arc_{q}", x, y_col, m["floor_bottoms"][0], gfh - slab, m["colonnade"])
+    b.box(f"m{i}_arcade", (front_cx, front - COLONNADE_DEPTH / 2, gfh - slab / 2), (front_len, COLONNADE_DEPTH, slab), "trim")
+    stats["colonnades"] = stats.get("colonnades", 0) + 1
+
+
+def _angled_bay(b, m, bx, j, rows, stats):
     """An angled bay window: a three-sided box standing out from the front wall, glazed on all three sides."""
     i, cy, d = m["index"], m["y"], m["depth"]
     f = m["facade"]
     ww, wh, sill = f["window_width"], f["window_height"], f["window_sill_height"]
     front, p = cy - d / 2, BAY_PROJECT
     hb, hf = bay_width(ww) / 2, (ww + 0.3) / 2
-    zb0 = m["floor_bottoms"][0]
-    z1 = m["floor_bottoms"][floors - 1] + m["floor_heights"][floors - 1] - 0.25
+    zb0, z1 = _bay_span(m, rows)
     outline = [(bx - hb, front + 0.01), (bx - hf, front - p), (bx + hf, front - p), (bx + hb, front + 0.01)]
     b.prism(f"m{i}_bay_{j}", outline, zb0, z1, "wall")
     cap = [(bx - hb - 0.12, front + 0.01), (bx - hf - 0.05, front - p - 0.12), (bx + hf + 0.05, front - p - 0.12),
            (bx + hb + 0.12, front + 0.01)]
     b.prism(f"m{i}_bay_cap_{j}", cap, z1, z1 + 0.15, "trim")
     side = math.hypot(hb - hf, p)
-    for k in range(floors):
+    for k in rows:
         zc = m["floor_bottoms"][k] + sill + wh / 2
         b.box(f"m{i}_bayw_{j}_{k}", (bx, front - p - PROTRUDE, zc), (ww, 0.1, wh), "window")
         for s in (-1, 1):
@@ -472,7 +619,7 @@ def build_bay(b, m, bx, j, floors, stats):
                    (mx + tx * half + nx * o1, my + ty * half + ny * o1), (mx - tx * half + nx * o1, my - ty * half + ny * o1)]
             b.prism(f"m{i}_bayw_{j}_{k}_{s}", pts, zc - wh / 2, zc + wh / 2, "window")
         stats["windows"] += 3
-    stats["bay_windows"] = stats.get("bay_windows", 0) + 1
+
 
 
 # ------------------------------------------------------------------ roofs
@@ -646,7 +793,7 @@ def build_shaped_mass(b, m, stats):
         fcx, L, plan = cx, 0.0, _NO_PLAN
     lv = ground_front_levels(m["floor_heights"][0], m["door_height"], m.get("front_steps", 0), porch is not None,
                              f["storefront"], f.get("sign_band", False), f.get("canopy", False))
-    bay_floors = (len(m["floor_heights"]) if m.get("bay_full_height") else 1) if plan["bays"] else 0
+    bay_floors = bay_rows(m, plan)
     if not run or not n:
         xs = []
     elif units == 1:
@@ -678,6 +825,10 @@ def build_shaped_mass(b, m, stats):
             build_entrances(b, m, plan, lv, stats)
         for j, bx in enumerate(plan["bays"]):
             build_bay(b, m, bx, j, bay_floors, stats)
+        if m.get("portico") and plan["doors"]:
+            build_portico(b, m, plan, lv, L, fcx, stats)
+        if m.get("colonnade"):
+            build_colonnade(b, m, L, fcx, stats)
 
     # facade articulation, following the outline (and the court)
     def ring(name, out, z_lo, z_hi, mat):

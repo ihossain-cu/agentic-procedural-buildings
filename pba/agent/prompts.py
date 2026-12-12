@@ -53,6 +53,11 @@ Details, one entry per mass in the same order:
   front, e.g. the entrance block). facade_side left/right turns a mass's facade to face -x/+x, as on the
   wings of a U-shaped plaza that face their courtyard; its windows_per_floor then run along its depth.
   The code sizes porches, steps, bays, canopies and sign bands; you only choose them.
+- Columns and bay shapes (optional): portico = columns carrying an entablature in front of the door,
+  with a pediment (triangular gable) or a flat top; choose columns, style (square, round, classical) and
+  storeys (2+ for columns rising through several storeys, as on a civic front). colonnade = a covered walk
+  on columns along the whole ground-floor front (arcaded shops). bay_shape angled, box or round;
+  bay_start_floor >= 1 makes the bays oriels that start on an upper storey (they can sit above shops).
 Rules: windows_per_floor x window_width <= 0.85 x the facade length (the mass width, or its depth for
 facade_side left/right); windows_per_floor must be a multiple of units; window_sill_height + window_height <=
 floor_height - 0.25; door_height <= ground_floor_height - 0.2.

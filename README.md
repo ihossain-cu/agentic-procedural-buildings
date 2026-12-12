@@ -41,6 +41,7 @@ flowchart LR
 - Flat (with parapet), gable (either orientation), hip and mansard roofs; domes (round, onion, pointed) and spires (version 12)
 - Window grids, storefronts, cornices, floor bands, pilasters, doors, balconies
 - Dormers, chimneys, rooftop mechanical units
+- Porticos (pediment or flat, square, round or classical columns, one or more storeys), colonnades, box and round bay windows and oriels (version 12)
 - Houses, townhouse rows and shopping malls (version 8, below): porches, front steps, bay windows, garage doors, a facade split into units with party walls, shop canopies and sign bands, glazed fronts, and wings whose facade faces a courtyard
 
 ## Results
@@ -254,7 +255,7 @@ For the agents, all of this happens in the roof search. No spec field, prompt or
 
 *The five `pba.smoke.SHAPE_EXAMPLES`, drawn by the numpy test renderer (`tests/mesh_runner.py`, which matches Blender Workbench silhouettes at IoU >= 0.999 on the fixtures). They have not been rendered in Blender yet.*
 
-Non-rectangular buildings come in four steps. Step 1 (pba 0.5) added footprints and their walls, windows and flat roofs. Step 2 (pba 0.6) adds hip roofs, domes and spires on them. Porticos and more bay-window shapes, and shape-aware agent search with a benchmark, come next.
+Non-rectangular buildings come in four steps. Step 1 (pba 0.5) added footprints and their walls, windows and flat roofs. Step 2 (pba 0.6) adds hip roofs, domes and spires on them. Step 3 (pba 0.7) adds porticos, colonnades and more bay-window shapes. Shape-aware agent search with a benchmark comes next.
 
 - **`shape`** is a new optional field on each mass. `kind` is one of `rect`, `chamfered` (corners cut at 45 degrees), `rounded`, `polygon` (5 to 12 sides, one flat side facing the front), `circle` (24 facets) or `courtyard` (a ring of wings of equal width round an open court). It also has `corner` (cut or radius as a share of the shorter side) with `corners` = all, front or back, then `sides`, and `court`. **`width` and `depth` stay the size of the mass's box.** Every rectangle-based rule, the cameras, the roof regions, the search moves and the urban town layout therefore still hold, as conservative bounds. A null shape, or `kind = rect`, gives exactly the old payload and mesh. A test hashes the meshes and payloads of the 5 fixtures, 120 random layouts and 40 building-type samples, and all 165 are byte-identical to pba 0.4.
 - **Geometry** (`pba/footprint.py`, standard library only, so it runs in Blender): outlines, edges with outward normals, a convex offset (for cornices, bands and parapets), and point-in-outline tests. `Geometry.extrude` builds a prism over a convex outline, optionally with a paired hole for a courtyard or a parapet ring, with faces wound explicitly. `build_shaped_mass` puts the door, shop windows, porch, steps, bays, balconies, canopy and sign band on the straight front edge, using the same code as a rectangle's front (`front_floor`, factored out of `build_mass`). Every other wall gets windows at the front's density, as many as fit. A circle gets `2 x windows_per_floor` windows spread evenly round it, symmetric about the front. Cornices, floor bands and parapets follow the outline and the court.
@@ -284,7 +285,22 @@ The extra faces come from windows on the added walls, not from the curves: a rou
 - **Prompt**: one more paragraph on domes, spires and the roofs each shape can take. The LLM picks the type and profile, and the roof search finds the height.
 - **Meshes**: every roof on every shape (11 shapes plus a rectangle, by 6 roofs, 72 cases) is closed, outward-facing, has no zero-area faces, and its top is exactly `roof.height` above the walls. On a 14 m octagon the roof is 9 faces for a hip or spire and 65 for a dome; on a circle it is 25 for a hip or spire and 193 for a dome. Building one of these masses takes 0.2–1.2 ms.
 
-**Limitations.** Domes and spires stand straight on the walls, with no drum, lantern or finial. The onion dome is faceted (8 rings). Dormers are not built on shaped roofs, and gables do not intersect one another (a cross-shaped church roof is still two separate gables). Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
+**Columns and bay windows (step 3, pba 0.7).**
+
+![A town hall with a two-storey classical portico, shops behind a colonnade with box oriels above, a house with round bays and a flat-topped portico](docs/columns_and_bays.png)
+
+*`pba.smoke.COLUMN_EXAMPLES`, drawn by the test renderer: front views above, three-quarter views below.*
+
+- **`portico`** is a new optional detail: columns carrying an entablature in front of the door, under a pediment (a low gable facing the front, 0.22 × its width high) or a flat top. You choose `columns` (2–8), `style` (`square` piers, `round` 8-sided shafts, or `classical` 12-sided shafts on a base under a capital), `pediment`, `storeys` (1–4; 2 or more gives a giant order), `depth` and `width_fraction`. The code sizes the columns at a tenth of their height (0.35–1.0 m) and centres the portico on the door. `front_steps` become steps across the portico's full width.
+- **`colonnade`** is a new optional detail: a covered walk 2.6 m deep along the whole ground-floor front, on columns about 3.2 m apart. Its value is the column style.
+- **`bay_shape`** (`angled`, the default; `box`; or `round`, a half-octagon) and **`bay_start_floor`** are new: an oriel starts on an upper storey and stands on a stepped corbel. Oriels may sit above shop windows. Bay windows on the ground floor still may not.
+- **Validation**: a portico needs a door and one unit, cannot go with a porch, cannot rise above the mass, and must fit the door and its columns ("use at most 5 columns or a wider portico"). A colonnade cannot go with a porch, portico, canopy, front steps or ground-floor bays, and needs a front at least 6 m long. Both need a straight front, so a circle refuses them.
+- **Payload**: these keys are left out when unused, so the legacy hashes still match. The ground-floor-only bay logic now uses a range of storeys (`geometry.bay_rows`) instead of a count. It gives the same storeys as before for every old spec.
+- **Search** (`type_toggles`, only once the planner names a building type, so generic buildings are searched as before): houses try a portico on or off and the other two bay shapes; malls try a square colonnade.
+- **Prompt**: one more paragraph. The LLM chooses whether there is a portico, its style, columns and storeys, the colonnade and the bay shape. The code builds all the sizes.
+- **Faces**: the town hall is 466 faces, the arcade street 750 and the bay house 205. A classical column is 38 faces (12-sided shaft, base and capital), a round one 10 and a square one 6.
+
+**Limitations.** Domes and spires stand straight on the walls, with no drum, lantern or finial. The onion dome is faceted (8 rings). Columns have no entasis or fluting, and pediments have no cornice or moulding. A colonnade has no arches yet. Dormers are not built on shaped roofs, and gables do not intersect one another (a cross-shaped church roof is still two separate gables). Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
 
 ## Quick start
 
@@ -362,7 +378,7 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 451 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 470 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 
