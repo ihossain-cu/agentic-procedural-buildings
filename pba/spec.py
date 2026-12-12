@@ -26,6 +26,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from . import footprint as fp
 from .geometry import STEP_RISE, front_plan, ground_front_levels
 
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -55,6 +56,21 @@ class RoofSpec(BaseModel):
     parapet_height: float = Field(0.6, ge=0.0, le=1.5, description="Flat roofs only.")
 
 
+class ShapeSpec(BaseModel):
+    """The outline that fills a mass's width x depth box. Width and depth stay the size of that box, so
+    a round tower 10 m across has width = depth = 10. The code builds the curves and corners."""
+    kind: Literal["rect", "chamfered", "rounded", "polygon", "circle", "courtyard"] = Field(
+        "rect", description="rect = plain box; chamfered = corners cut at 45 degrees; rounded = rounded corners; "
+                            "polygon = regular polygon (octagonal tower, hexagonal pavilion); circle = round "
+                            "(rotunda, round tower); courtyard = a ring of wings round an open court.")
+    corner: float = Field(0.2, ge=0.05, le=0.45, description="chamfered / rounded: size of the cut or radius, "
+                                                             "as a fraction of the shorter side.")
+    corners: Literal["all", "front", "back"] = Field("all", description="chamfered / rounded: which corners.")
+    sides: int = Field(8, ge=5, le=12, description="polygon: number of sides, one of them flat to the front.")
+    court: float = Field(0.5, ge=0.3, le=0.7, description="courtyard: the court's share of the shorter side; "
+                                                          "the wings round it all get the same width.")
+
+
 class MassLayout(BaseModel):
     name: str = Field("main", max_length=40, description="Short label, e.g. 'main', 'east wing', 'tower'.")
     x: float = Field(0.0, ge=-60, le=60, description="Footprint centre, left/right (m).")
@@ -64,6 +80,29 @@ class MassLayout(BaseModel):
     num_floors: int = Field(3, ge=1, le=30)
     on_top_of: Optional[int] = Field(None, ge=0, description="Index of the mass this one stands on (setback tier or tower); null for ground masses.")
     roof: RoofSpec = Field(default_factory=RoofSpec)
+    shape: Optional[ShapeSpec] = Field(None, description="Footprint outline inside the width x depth box; "
+                                                         "null = a plain rectangle.")
+
+    def is_shaped(self) -> bool:
+        return self.shape is not None and self.shape.kind != "rect"
+
+    def outline(self) -> list[tuple[float, float]]:
+        """The footprint outline, counter-clockwise seen from above (a rectangle unless shaped)."""
+        return fp.outline(self.shape.model_dump() if self.shape else None, self.x, self.y, self.width, self.depth)
+
+    def court(self) -> list[tuple[float, float]] | None:
+        return fp.court_outline(self.shape.model_dump() if self.shape else None, self.x, self.y, self.width, self.depth)
+
+    def front_run(self) -> tuple[float, float] | None:
+        """(x0, x1) of the straight front wall, or None when there is none (a circle)."""
+        pts = self.outline()
+        k = fp.front_edge(pts)
+        if k is None:
+            return None
+        a, b = pts[k][0], pts[(k + 1) % len(pts)][0]
+        if b - a < 2.0 or (self.shape is not None and self.shape.kind == "circle"):
+            return None
+        return (a, b)
 
 
 class FacadeSpec(BaseModel):
@@ -187,6 +226,20 @@ def _inside(inner, outer) -> bool:
             and inner[2] >= outer[2] - TOL and inner[3] <= outer[3] + TOL)
 
 
+def _on_shaped(child: MassLayout, parent: MassLayout) -> bool:
+    """A mass standing on a shaped mass: its corners inside the parent's outline, and clear of any court."""
+    outline = parent.outline()
+    if not all(fp.inside_convex(outline, p) for p in child.outline()):
+        return False
+    court = parent.court()
+    if court:
+        x0, x1, y0, y1 = _rect(child)
+        cx0, cx1, cy0, cy1 = court[0][0], court[1][0], court[0][1], court[2][1]
+        if x0 < cx1 - TOL and cx0 < x1 - TOL and y0 < cy1 - TOL and cy0 < y1 - TOL:
+            return False
+    return True
+
+
 class BuildingSpec(BuildingSpecFields):
     """A validated composite building."""
 
@@ -207,6 +260,9 @@ class BuildingSpec(BuildingSpecFields):
                     errs.append(f"{tag} stands on mass {p}, so mass {p} must have a flat roof")
                 if not _inside(_rect(m), _rect(ms[p])):
                     errs.append(f"{tag}: footprint must lie within the footprint of mass {p} it stands on")
+                elif ms[p].is_shaped() and not _on_shaped(m, ms[p]):
+                    errs.append(f"{tag}: footprint must lie on the roof of mass {p} ({ms[p].shape.kind}); keep it inside "
+                                f"that outline" + (" and off the open court" if ms[p].court() else ""))
             elif i > 0 and not any(
                 ms[j].on_top_of is None and _overlap_or_touch(_rect(m), _rect(ms[j])) for j in range(i)
             ):
@@ -215,6 +271,8 @@ class BuildingSpec(BuildingSpecFields):
                 errs.append(f"{tag}: {m.roof.type.value} roof needs roof.height >= 0.5")
             if m.roof.type == RoofType.mansard and m.roof.height > 0.6 * min(m.width, m.depth):
                 errs.append(f"{tag}: mansard roof.height must be at most 0.6 x the smaller footprint side")
+            if m.is_shaped():
+                errs += self._check_shape(i, tag)
             errs += self._check_details(i, tag)
         xs = [v for m in ms for v in _rect(m)[:2]]
         ys = [v for m in ms for v in _rect(m)[2:]]
@@ -224,10 +282,59 @@ class BuildingSpec(BuildingSpecFields):
             raise ValueError("; ".join(errs))
         return self
 
+    def _check_shape(self, i: int, tag: str) -> list[str]:
+        """Shaped footprints: roof, facade direction, court size, and front details that need a straight front."""
+        m, d, f = self.masses[i], self.details[i], self.details[i].facade
+        kind, errs = m.shape.kind, []
+        if m.roof.type != RoofType.flat:
+            errs.append(f"{tag}: a {kind} footprint takes a flat roof in this version; set roof.type to flat "
+                        f"(or shape to null for a {m.roof.type.value} roof)")
+        if d.facade_side != "front":
+            errs.append(f"{tag}: facade_side must be 'front' on a {kind} footprint; turn the building with its "
+                        f"shape instead")
+        if kind == "courtyard":
+            wing = fp.wing_width(m.shape.model_dump(), m.width, m.depth)
+            cw, cd = m.width - 2 * wing, m.depth - 2 * wing
+            if wing < 2.5:
+                errs.append(f"{tag}: the courtyard's wings are only {wing:.1f} m wide; make the footprint bigger or "
+                            f"lower shape.court (wings must be at least 2.5 m)")
+            if min(cw, cd) < 3.0:
+                errs.append(f"{tag}: the court is only {cw:.1f} x {cd:.1f} m; raise shape.court or enlarge the "
+                            f"footprint (the court must be at least 3 m each way)")
+        if kind == "circle":
+            facet = min(e[2] for e in fp.edges(m.outline()))
+            if f.windows_per_floor > fp.CIRCLE_SEGMENTS // 2:
+                errs.append(f"{tag}: a circle takes at most {fp.CIRCLE_SEGMENTS // 2} windows_per_floor "
+                            f"(windows across its front half)")
+            if f.windows_per_floor and f.window_width > 0.85 * facet:
+                errs.append(f"{tag}: windows on this circle's {facet:.2f} m wall facets can be at most "
+                            f"{0.85 * facet:.2f} m wide; lower window_width or make the circle bigger")
+        if m.front_run() is None:
+            front = [k for k, on in (("has_door", d.has_door), ("storefront", f.storefront), ("porch", d.porch is not None),
+                                     ("front_steps", d.front_steps), ("bay_windows", d.bay_windows),
+                                     ("garage_door", d.garage_door), ("canopy", f.canopy), ("sign_band", f.sign_band),
+                                     ("curtain_wall", f.curtain_wall), ("units", d.units > 1)) if on]
+            if front:
+                hint = "use polygon with more sides, or" if kind == "polygon" else "use polygon (sides >= 6) or"
+                errs.append(f"{tag}: a {kind} footprint has no straight front wall for {', '.join(front)}; {hint} put "
+                            f"them on another mass")
+        return errs
+
     def _check_details(self, i: int, tag: str) -> list[str]:
         m, d, f = self.masses[i], self.details[i], self.details[i].facade
         ground = m.on_top_of is None
         errs = []
+        if m.is_shaped() and m.front_run() is None:   # no straight front: _check_shape reports front details
+            if d.has_balconies and m.num_floors < 2:
+                errs.append(f"{tag}: balconies need at least 2 storeys")
+            if d.dormers:
+                errs.append(f"{tag}: dormers need a gable, hip or mansard roof")
+            if f.windows_per_floor and f.window_sill_height + f.window_height > min(self.floor_heights(i)) - 0.25:
+                errs.append(f"{tag}: window_sill_height + window_height must be at most "
+                            f"{min(self.floor_heights(i)) - 0.25:.2f} m")
+            if d.rooftop_units and any(o.on_top_of == i for o in self.masses):
+                errs.append(f"{tag}: remove rooftop_units, another mass stands on this roof")
+            return errs
         if f.windows_per_floor > 0:
             used = f.windows_per_floor * f.window_width
             along = self.facade_extent(i)[0]
@@ -336,6 +443,9 @@ class BuildingSpec(BuildingSpecFields):
     def facade_extent(self, i: int) -> tuple[float, float]:
         """(length of the facade, length of the side walls): (width, depth), swapped for a mass facing left or right."""
         m = self.masses[i]
+        if m.is_shaped():                         # the straight front wall (the whole width for a circle)
+            run = m.front_run()
+            return (round(run[1] - run[0], 4) if run else m.width, m.depth)
         return (m.width, m.depth) if self.details[i].facade_side == "front" else (m.depth, m.width)
 
     def side_windows(self, i: int) -> int:
@@ -369,6 +479,12 @@ class BuildingSpec(BuildingSpecFields):
                 "side_windows": self.side_windows(i),
                 "has_child": any(o.on_top_of == i for o in self.masses),
             })
+            if m.is_shaped():                       # outline precomputed for pba.geometry.build_shaped_mass
+                court, run = m.court(), m.front_run()
+                masses[-1].update(outline=[list(p) for p in m.outline()], court=[list(p) for p in court] if court else None,
+                                  front_run=list(run) if run else None)
+            else:                                   # absent for rectangles: the payload stays as it was
+                masses[-1].pop("shape", None)
         out = {"palette": self.palette.model_dump(), "masses": masses, "placement": self.placement.model_dump()}
         if self.finish is not None:                     # absent without a finish: the payload stays as it was
             out["finish"] = self.finish.model_dump()
