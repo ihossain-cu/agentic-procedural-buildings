@@ -245,7 +245,7 @@ The score is the share of buildings with all roof types correct (as in `eval.run
 
 For the agents, all of this happens in the roof search. No spec field, prompt or Blender script changed, and the planner still chooses the palette that the search starts from. Measurement renders stay flat-shaded Workbench.
 
-**Not yet benchmarked with the LLM.** No API key was available, so the numbers above come from the offline benchmark only. Run `eval.run_eval --limit 6` to compare with the version 7 quick run.
+**Quick benchmark with the LLM** (2026-12-12, pba 0.8, Blender 5.3.1 Workbench, `gpt-5.6-luna`, one run, 6 buildings), version 7 → this run: roof types 3/6 → **5/6**, mass count 100% → 100%, main-mass windows per floor 83% → 67%, feature accuracy 0.77 → 0.81, massing IoU 0.924 → 0.896, time per building 163 → 178 s (228 search renders on average, 331–350 on the L, T and U plans). The L plan t001 (mansard wing) and the U plan t003 (both wings) have their right roofs in a quick run for the first time. The one miss is again the T plan t002: the planner drew the wing 5.5 m deep against 14.7 m, and it got a gable instead of a mansard. The offline benchmark above was re-run with the same result, 26/36 in `visible`. One LLM run is a small sample; the planner's massing changes from run to run.
 
 **Limitations.** Pairing has a cost: when the pair's roof is wrong, both wings are wrong. In `one_u` this happened once (s1t003: two gables instead of two hips, where the old search had found the hips). A T plan's wing that the planner draws too shallow is still not deepened by default, and the footprint search is still the only step that changes wing depth. The new test, `tests/test_wing_roofs.py`, covers t001 drawn as the planner draws it. The renderer used for testing (`tests/mesh_runner.py`) now computes face normals in one numpy call and broadcasts instead of using `meshgrid`. It produces the same pixels on every building tried and runs 2–3 times faster.
 
@@ -336,7 +336,20 @@ By kind, in `planner` with the default search: rotundas, chamfered blocks and co
 3. **Kind search fixes confused kinds but breaks right ones.** It is off by default, because a planner that names the right kind loses more than a planner that confuses it gains. The planner's choice is the better signal, so the prompt asks it to look at the three-quarter view.
 4. **Roof misses** in `planner` are 2 small towers: a chapel spire found as a hip, and a corner tower's dome found as a spire. A 6–9 m tower's roof covers few pixels. On the true massing, a rotunda's low cone was also found as a spire.
 
-The LLM benchmark (`eval.run_eval` on `--layouts rotunda,...`) needs an API key and was not run.
+**LLM benchmark** (2026-12-12, one run, `gpt-5.6-luna`, Blender 5.3.1 Workbench). It uses 6 targets, one of each shaped kind (`python -m eval.make_targets --n 6 --layouts rotunda,pavilion,courtyard,chamfered_block,corner_tower,chapel --out eval/targets_shaped_blender`, then `eval.run_eval --targets eval/targets_shaped_blender`). These are the first Blender renders of the shaped buildings; the smoke examples above also render cleanly in Blender now.
+
+| Metric | Result |
+|---|---|
+| Masses correct | 6/6 |
+| Footprint kinds correct | 3/6 |
+| Roof types correct | 5/6 |
+| Shape feature accuracy (7 features) | 0.905 |
+| Massing IoU, planner → final | 0.774 → 0.890 |
+| Time per building | 144 s (173 search renders) |
+
+- **The planner, not the search, misses the kinds.** It drew the courtyard block, the chamfered block and the chapel's 6-sided tower as plain rectangles. With no shape to start from, the outline search has nothing to measure, so these stay rectangles. The rotunda, the pavilion (polygon) and the corner tower were named right.
+- **The one roof miss is the rotunda.** The planner gave its drum a dome and its entrance a mansard, where both are flat, and the search kept them. The offline benchmark starts every roof flat, so it does not test this.
+- The offline benchmark was re-run with the same result: in `planner`, 18 kinds, 12 with proportions, 16 roofs, 155 renders.
 
 **Limitations.** Domes and spires stand straight on the walls, with no drum, lantern or finial. The onion dome is faceted (8 rings). Columns have no entasis or fluting, and pediments have no cornice or moulding. A colonnade has no arches yet. Dormers are not built on shaped roofs, and gables do not intersect one another (a cross-shaped church roof is still two separate gables). Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
 
