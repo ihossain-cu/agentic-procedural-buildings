@@ -12,7 +12,7 @@ import pytest
 
 from pba import footprint as fp
 from pba.export import raw_mesh
-from pba.geometry import _newell, build_building, circle_window_facets, face_uvs
+from pba.geometry import _newell, build_building, circle_window_facets, face_uvs, hip_faces
 from pba.smoke import SHAPE_EXAMPLES
 from pba.spec import LAYOUTS, BuildingSpec, sample_spec, validate_spec
 from pba.typologies import TYPOLOGIES, sample_typology
@@ -144,11 +144,86 @@ def _errs(data):
     return " | ".join(validate_spec(data)[1])
 
 
-def test_shaped_masses_take_flat_roofs_for_now():
-    d = _spec({"kind": "rounded"})
-    d["masses"][0]["roof"] = {"type": "hip", "height": 3}
-    d["details"][0]["rooftop_units"] = 0
-    assert "takes a flat roof in this version" in _errs(d)
+def _roofed(shape, roof, w=24.0, d=18.0, **det):
+    data = _spec(shape, w, d, **det)
+    data["masses"][0]["roof"] = roof
+    data["details"][0]["rooftop_units"] = 0
+    return data
+
+
+def test_roof_rules_for_shaped_masses():
+    assert "cannot take a gable roof" in _errs(_roofed({"kind": "rounded"}, {"type": "gable", "height": 3}))
+    assert "cannot take a mansard roof" in _errs(_roofed({"kind": "chamfered"}, {"type": "mansard", "height": 3}))
+    assert "open middle" in _errs(_roofed({"kind": "courtyard"}, {"type": "dome", "height": 5}))
+    assert "dormers are not built" in _errs(_roofed({"kind": "chamfered"}, {"type": "hip", "height": 3}, dormers=2))
+    assert "profile is for domes only" in _errs(_roofed({"kind": "circle"}, {"type": "spire", "height": 6, "profile": "onion"}))
+    assert "roughly square footprint" in _errs(_roofed({"kind": "rect"}, {"type": "dome", "height": 5}, w=24, d=12))
+    assert "at most 0.8 x" in _errs(_roofed({"kind": "circle"}, {"type": "dome", "height": 10}, w=10, d=10))
+    assert "roof.height >= 0.5" in _errs(_roofed({"kind": "circle"}, {"type": "spire", "height": 0.2}))
+
+
+ROOFS = [{"type": "flat"}, {"type": "hip", "height": 3.0}, {"type": "dome", "height": 6.0},
+         {"type": "dome", "height": 7.0, "profile": "onion"}, {"type": "dome", "height": 7.0, "profile": "pointed"},
+         {"type": "spire", "height": 9.5}]
+
+
+@pytest.mark.parametrize("roof", ROOFS, ids=lambda r: r["type"] + (r.get("profile") or ""))
+@pytest.mark.parametrize("shape", SHAPES + [{"kind": "rect"}], ids=lambda s: f"{s['kind']}-{s.get('sides', s.get('corners', ''))}")
+def test_every_roof_on_every_shape(shape, roof):
+    data = _roofed(shape, roof, w=22.0, d=20.0)
+    data["details"][0]["chimneys"] = 0
+    data["details"][0]["facade"]["windows_per_floor"] = 2
+    spec, errs = validate_spec(data)
+    if shape["kind"] == "courtyard" and roof["type"] in ("dome", "spire"):
+        assert errs
+        return
+    assert not errs, errs
+    g, _ = build_building(spec.build_payload())
+    assert closed_and_outward(g)
+    assert all(math.hypot(*_newell([g.verts[i] for i in f])) > 1e-9 for f in g.faces)
+    assert g.bbox()[5] == pytest.approx(spec.total_height, abs=1e-6)     # the roof's top is roof.height up
+    g2, _ = build_building(spec.build_payload())
+    assert g2.verts == g.verts and g2.faces == g.faces
+
+
+def test_hip_on_a_regular_polygon_is_a_pyramid():
+    eave = fp.outline({"kind": "polygon", "sides": 8}, 0.0, 0.0, 10.0, 10.0)
+    faces, depth = hip_faces(eave)
+    assert len(faces) == 8 and all(len(poly) == 3 for _, poly in faces)
+    apexes = {(round(p[0], 6), round(p[1], 6)) for _, poly in faces for p in poly} - {(round(x, 6), round(y, 6)) for x, y in eave}
+    assert apexes == {(0.0, 0.0)}
+
+
+def test_hip_on_a_rectangle_has_the_usual_ridge():
+    faces, depth = hip_faces(fp.outline(None, 0.0, 0.0, 20.0, 12.0))
+    tops = {(round(p[0], 6), round(p[1], 6)) for k, poly in faces for p in poly if depth(k, p) > 5.999}
+    assert tops == {(-4.0, 0.0), (4.0, 0.0)}                               # ridge = width - depth long
+
+
+def test_courtyard_hip_ridge_runs_round_the_middle_of_the_wings():
+    spec, errs = validate_spec(_roofed({"kind": "courtyard", "court": 0.5}, {"type": "hip", "height": 3.0}, w=30, d=24))
+    assert not errs, errs
+    g, _ = build_building(spec.build_payload())
+    v0, v1, _, _ = g.part_ranges[-1] if not spec.details[0].chimneys else g.part_ranges[-2]
+    top = spec.wall_top(0) + 3.0
+    ridge = sorted({(round(x, 6), round(y, 6)) for x, y, z in g.verts[v0:v1] if abs(z - top) < 1e-9})
+    wing = 0.25 * 24
+    assert ridge == sorted({(sx * (15 - wing / 2), sy * (12 - wing / 2)) for sx in (-1, 1) for sy in (-1, 1)})
+
+
+def test_roof_search_offers_domes_and_spires_only_on_shaped_masses():
+    from pba.agent.search import roof_type_candidates
+    rect, _ = validate_spec({"masses": [{"width": 14, "depth": 14, "num_floors": 2}],
+                             "details": [{"facade": {"windows_per_floor": 2}}]})
+    kinds = {c["masses"][0]["roof"]["type"] for _, c in roof_type_candidates(rect.model_dump(mode="json"), 0)}
+    assert kinds == {"gable", "hip", "mansard"}                          # flat is the current roof
+    octo, _ = validate_spec({"masses": [{"width": 14, "depth": 14, "num_floors": 2, "shape": {"kind": "polygon", "sides": 8},
+                                         "roof": {"type": "dome", "height": 5, "profile": "onion"}}],
+                             "details": [{"facade": {"windows_per_floor": 2}}]})
+    cands = [c["masses"][0]["roof"] for _, c in roof_type_candidates(octo.model_dump(mode="json"), 0)]
+    assert {r["type"] for r in cands} == {"flat", "hip", "dome", "spire"}
+    assert all(r["profile"] == ("onion" if r["type"] == "dome" else None) for r in cands)
+    assert max(r["height"] for r in cands if r["type"] == "spire") == 10.0
 
 
 def test_circle_has_no_front_for_a_door():

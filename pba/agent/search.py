@@ -36,11 +36,15 @@ def _apply(spec: dict, muts: list[Mutation]) -> dict | None:
 
 def _set_roof(i: int, roof: dict) -> Mutation:
     def f(s: dict) -> None:
-        s["masses"][i]["roof"] = {**s["masses"][i]["roof"], **roof}
+        new = {**s["masses"][i]["roof"], **roof}
+        if new.get("type") != "dome" and new.get("profile") is not None:
+            new["profile"] = None                # a dome's profile does not carry over to other roofs
+        s["masses"][i]["roof"] = new
     return f
 
 
 ROOF_HEIGHT_FRACTIONS = (0.1, 0.15, 0.2, 0.25, 0.3, 0.37, 0.45, 0.55)  # x the smaller footprint side
+SPIRE_HEIGHT_FRACTIONS = (0.8, 1.1, 1.5, 2.0)                           # spires are taller than they are wide
 
 
 def roof_key(roof: dict) -> str:
@@ -73,6 +77,15 @@ def roof_type_candidates(spec: dict, i: int, twins: tuple[int, ...] = ()) -> lis
         ]
         if h <= mansard_max:
             options.append((f"mansard, height {h}", {"type": "mansard", "height": h}))
+    shape = (m.get("shape") or {}).get("kind", "rect")
+    if shape not in ("rect", "courtyard"):
+        # Shaped masses (version 12) may also have a dome or a spire. Rectangles never get these offered,
+        # so the search on rectangular buildings is unchanged; the dome keeps the planner's profile.
+        profile = cur.get("profile") or "round"
+        for h in heights:
+            options.append((f"{profile} dome, height {h}", {"type": "dome", "height": h, "profile": profile}))
+        for h in sorted({round(min(f * s, 10.0), 2) for f in SPIRE_HEIGHT_FRACTIONS} | set(heights)):
+            options.append((f"spire, height {h}", {"type": "spire", "height": h}))
     out = []
     for label, roof in options:
         same = (roof["type"] == cur["type"] and abs(roof.get("height", 0.0) - cur["height"]) < 0.05

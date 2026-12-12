@@ -89,7 +89,8 @@ def test_sampler_produces_valid_specs_for_every_layout(kind):
 def test_sampler_covers_all_roof_types():
     rng = random.Random(0)
     roofs = {m.roof.type for _ in range(300) for m in sample_spec(rng).masses}
-    assert roofs == set(RoofType)
+    # domes and spires (version 12) are left out on purpose, so the benchmark targets stay as they were
+    assert roofs == set(RoofType) - {RoofType.dome, RoofType.spire}
 
 
 def test_massing_only_and_param_report():

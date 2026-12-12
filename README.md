@@ -38,7 +38,7 @@ flowchart LR
 
 - Up to 6 masses: L, T and U plans, podium + tower, stepped setbacks
 - Footprints that are rectangles, or (version 12) have chamfered or rounded corners, are regular polygons, circles, or courtyard blocks
-- Flat (with parapet), gable (either orientation), hip and mansard roofs
+- Flat (with parapet), gable (either orientation), hip and mansard roofs; domes (round, onion, pointed) and spires (version 12)
 - Window grids, storefronts, cornices, floor bands, pilasters, doors, balconies
 - Dormers, chimneys, rooftop mechanical units
 - Houses, townhouse rows and shopping malls (version 8, below): porches, front steps, bay windows, garage doors, a facade split into units with party walls, shop canopies and sign bands, glazed fronts, and wings whose facade faces a courtyard
@@ -250,11 +250,11 @@ For the agents, all of this happens in the roof search. No spec field, prompt or
 
 ### Shaped footprints (version 12, pba 0.5)
 
-![A rounded corner block with a round corner tower, an octagonal pavilion, and a courtyard block with a stair tower](docs/shaped_footprints.png)
+![A rounded corner block with a round corner tower, an octagonal pavilion, a courtyard block, a domed rotunda and a chapel with a spire](docs/shaped_footprints.png)
 
-*The three `pba.smoke.SHAPE_EXAMPLES`, drawn by the numpy test renderer (`tests/mesh_runner.py`, which matches Blender Workbench silhouettes at IoU >= 0.999 on the fixtures). Blender renders of these come with the roofs in the next step.*
+*The five `pba.smoke.SHAPE_EXAMPLES`, drawn by the numpy test renderer (`tests/mesh_runner.py`, which matches Blender Workbench silhouettes at IoU >= 0.999 on the fixtures). They have not been rendered in Blender yet.*
 
-This is the first of four steps towards non-rectangular buildings. It adds footprints and the walls, windows and flat roofs that go with them. Pitched roofs, domes and spires on these footprints, porticos and more bay-window shapes, and the agent search come next.
+Non-rectangular buildings come in four steps. Step 1 (pba 0.5) added footprints and their walls, windows and flat roofs. Step 2 (pba 0.6) adds hip roofs, domes and spires on them. Porticos and more bay-window shapes, and shape-aware agent search with a benchmark, come next.
 
 - **`shape`** is a new optional field on each mass. `kind` is one of `rect`, `chamfered` (corners cut at 45 degrees), `rounded`, `polygon` (5 to 12 sides, one flat side facing the front), `circle` (24 facets) or `courtyard` (a ring of wings of equal width round an open court). It also has `corner` (cut or radius as a share of the shorter side) with `corners` = all, front or back, then `sides`, and `court`. **`width` and `depth` stay the size of the mass's box.** Every rectangle-based rule, the cameras, the roof regions, the search moves and the urban town layout therefore still hold, as conservative bounds. A null shape, or `kind = rect`, gives exactly the old payload and mesh. A test hashes the meshes and payloads of the 5 fixtures, 120 random layouts and 40 building-type samples, and all 165 are byte-identical to pba 0.4.
 - **Geometry** (`pba/footprint.py`, standard library only, so it runs in Blender): outlines, edges with outward normals, a convex offset (for cornices, bands and parapets), and point-in-outline tests. `Geometry.extrude` builds a prism over a convex outline, optionally with a paired hole for a courtyard or a parapet ring, with faces wound explicitly. `build_shaped_mass` puts the door, shop windows, porch, steps, bays, balconies, canopy and sign band on the straight front edge, using the same code as a rectangle's front (`front_floor`, factored out of `build_mass`). Every other wall gets windows at the front's density, as many as fit. A circle gets `2 x windows_per_floor` windows spread evenly round it, symmetric about the front. Cornices, floor bands and parapets follow the outline and the court.
@@ -274,7 +274,17 @@ This is the first of four steps towards non-rectangular buildings. It adds footp
 
 The extra faces come from windows on the added walls, not from the curves: a rounded corner with 0.9 m windows gets one window per facet. 200 random rectangular buildings still build in 0.18 s (268,584 faces). `pba.stress` needs Blender and was not run.
 
-**Limitations.** Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
+**Roofs on shaped masses (step 2, pba 0.6).**
+
+- **Hip on any convex outline** (`geometry.hip_faces`). Over a convex outline whose eaves all rise at the same pitch, the roof height at a point is proportional to its distance from the nearest eave line. So the face rising from eave i is the outline clipped by one half-plane per other eave: the straight skeleton, without an event queue. A regular polygon gives a pyramid, a chamfered block gives a hip with small corner facets, and a circle gives a 24-sided cone. Tests check that an octagon gives 8 triangles meeting at the centre, and that a 20 × 12 m rectangle gives the usual 8 m ridge.
+- **Hip round a courtyard**: the ridge follows the middle of the ring of wings, with hips at the outer corners and valleys at the court's corners. This works because the wings are all equally wide.
+- **`dome`** is a new roof type: 8 rings of the eave outline, scaled towards the centre along a `round` (quarter circle), `onion` (bulging up to 17% past the eaves, then a point) or `pointed` profile. `roof.profile` is new and optional, null means round, and it is dropped from the payload when null. **`spire`** is a new roof type: a straight cone or pyramid to a point. Both work on circles, polygons, chamfered and rounded shapes, and on rectangles. A dome on a rectangle must be roughly square (sides within 25%) and may rise at most 0.8 × the smaller side. `roof.height` keeps its 10 m limit, so a taller spire means a taller tower mass under it.
+- **Validation**: gable and mansard roofs are refused on shaped masses, a dome or spire on a courtyard is refused ("it has an open middle"), dormers on shaped masses are refused for now, and `profile` is accepted only on domes.
+- **Search**: `roof_type_candidates` also offers domes (at the current profile) and spires on shaped masses. Spires are tried up to 2 × the smaller side, capped at 10 m. Rectangles get exactly the candidates they got before (32 on a 14 × 10 m block, before and after). When the search moves a dome to another roof type, the profile is cleared.
+- **Prompt**: one more paragraph on domes, spires and the roofs each shape can take. The LLM picks the type and profile, and the roof search finds the height.
+- **Meshes**: every roof on every shape (11 shapes plus a rectangle, by 6 roofs, 72 cases) is closed, outward-facing, has no zero-area faces, and its top is exactly `roof.height` above the walls. On a 14 m octagon the roof is 9 faces for a hip or spire and 65 for a dome; on a circle it is 25 for a hip or spire and 193 for a dome. Building one of these masses takes 0.2–1.2 ms.
+
+**Limitations.** Domes and spires stand straight on the walls, with no drum, lantern or finial. The onion dome is faceted (8 rings). Dormers are not built on shaped roofs, and gables do not intersect one another (a cross-shaped church roof is still two separate gables). Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
 
 ## Quick start
 
@@ -352,7 +362,7 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 373 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 451 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 
@@ -375,7 +385,7 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 
 ## Limitations and next steps
 
-- Shaped footprints (version 12) take flat roofs only, and the agents do not search over them yet.
+- Shaped footprints (version 12): the agents can choose them and the roof search covers domes and spires, but nothing searches over the shapes themselves yet, and no benchmark includes them.
 - U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics. Version 11 pairs the U wings and measures colours (offline: 25 → 26–28 of 36 roof sets correct from planner-style massings); the LLM benchmark has not been re-run since.
 - When a critic or the detail planner cannot produce a valid spec after 3 repairs, the run now keeps the last valid spec (the best massing, or the fixed massing with blank details for the render-and-test feature search to fill in) and carries on; `--no-fallback` restores the old behaviour. The massing planner has no earlier spec, so a failure there still stops the run. The results table above predates this change and has not been re-run.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.
