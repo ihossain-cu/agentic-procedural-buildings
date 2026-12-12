@@ -67,11 +67,12 @@ def render_payload(payload: dict, view: str, res: int = 512) -> np.ndarray:
     img = np.zeros((res, res, 3))
     zbuf = np.full((res, res), np.inf)
     alpha = np.zeros((res, res), bool)
-    for face, mi in zip(g.faces, g.face_materials):
-        pts = V[list(face)]
-        n = np.cross(pts[1] - pts[0], pts[2] - pts[0])
-        n = n / (np.linalg.norm(n) + 1e-12)
-        color = (0.6 + 0.4 * max(0.0, -float(n @ fwd))) * base[mi]
+    f0, f1, f2 = (np.array([f[k] for f in g.faces]) for k in range(3))
+    N = np.cross(V[f1] - V[f0], V[f2] - V[f0])
+    N = N / (np.linalg.norm(N, axis=1, keepdims=True) + 1e-12)
+    shade = 0.6 + 0.4 * np.maximum(0.0, -(N @ fwd))
+    for fi, (face, mi) in enumerate(zip(g.faces, g.face_materials)):
+        color = shade[fi] * base[mi]
         for t in range(1, len(face) - 1):
             ids = [face[0], face[t], face[t + 1]]
             p, z = S[ids], Z[ids]
@@ -79,13 +80,14 @@ def render_payload(payload: dict, view: str, res: int = 512) -> np.ndarray:
             ya, yb = int(max(0, math.floor(p[:, 1].min()))), int(min(res - 1, math.ceil(p[:, 1].max())))
             if xa > xb or ya > yb:
                 continue
-            xs, ys = np.meshgrid(np.arange(xa, xb + 1) + 0.5, np.arange(ya, yb + 1) + 0.5)
-            (ax, ay), (bx, by), (cx, cy) = p
+            (ax, ay), (bx, by), (cx, cy) = p.tolist()
             den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
             if abs(den) < 1e-9:
                 continue
-            w0 = ((by - cy) * (xs - cx) + (cx - bx) * (ys - cy)) / den
-            w1 = ((cy - ay) * (xs - cx) + (ax - cx) * (ys - cy)) / den
+            xs = (np.arange(xa, xb + 1) + 0.5)[None, :] - cx    # broadcast instead of meshgrid
+            ys = (np.arange(ya, yb + 1) + 0.5)[:, None] - cy
+            w0 = ((by - cy) * xs + (cx - bx) * ys) / den
+            w1 = ((cy - ay) * xs + (ax - cx) * ys) / den
             w2 = 1 - w0 - w1
             inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
             if not inside.any():

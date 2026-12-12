@@ -328,3 +328,31 @@ def region_compare(render_path: str | Path, target_path: str | Path, region: np.
         return {"iou": 1.0, "detail_error": 0.0}
     return {"iou": float(inter.sum() / union.sum()),
             "detail_error": float(np.abs(a - b).mean(axis=-1)[union].mean())}
+
+
+# ------------------------------------------------------------------ palette
+def material_pixels(render_path: str | Path, swapped_path: str | Path, target_path: str | Path,
+                    erode: int = 2) -> np.ndarray:
+    """Pixels that show one material: where two renders that differ only in that material's colour
+    differ, inside both silhouettes and the target's, away from edges (eroded by `erode` pixels)."""
+    with Image.open(render_path) as r:
+        size = r.size
+    a, ma = _on_white(render_path)
+    b, mb = _on_white(swapped_path, size)
+    _, mt = _on_white(target_path, size)
+    m = (np.abs(a - b).sum(axis=-1) > 0.1) & ma & mb & mt
+    return ndimage.binary_erosion(m, iterations=erode) if erode else m
+
+
+def colour_offset(render_path: str | Path, target_path: str | Path, mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """Median of the per-pixel colour difference, target minus render (0-255 per channel), over a pixel
+    mask, and the number of pixels it was measured on. Per-pixel differences compare each face with
+    itself, so faces lit differently do not mix, and windows or trim in the target are outliers."""
+    with Image.open(render_path) as r:
+        size = r.size
+    a, _ = _on_white(render_path)
+    b, _ = _on_white(target_path, size)
+    n = int(mask.sum())
+    if not n:
+        return np.zeros(3), 0
+    return np.median(b[mask] - a[mask], axis=0) * 255.0, n

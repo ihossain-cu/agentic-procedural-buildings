@@ -13,7 +13,9 @@ Hierarchical, coarse-to-fine:
 
 Render-and-test search (no LLM) settles discrete choices the vision agents guess badly:
   roof_search      after stage 1: first a mirrored copy of a lone off-centre wing (a U plan's second wing
-                   is invisible in the front outline); then, for each visible roof, every roof type /
+                   is invisible in the front outline); before each sweep the wall and roof colours are
+                   measured from the target (fit_palette); then, for each visible roof (a U plan's two
+                   wings as one pair, with one roof), every roof type /
                    ridge direction at a ladder of heights, each also tried with chimneys and rooftop
                    units (the target shows them), scored by silhouette IoU minus a colour term (a wing's
                    roof inside the main body's outline changes colours, not the silhouette); two sweeps
@@ -59,6 +61,9 @@ from .search import (
     footprint_candidates,
     mirrored_wing_candidates,
     u_plan_candidates,
+    wing_depth_candidates,
+    wing_host,
+    wing_twins,
     roof_attachment_candidates,
     roof_height_candidates,
     roof_key,
@@ -94,6 +99,10 @@ class AgentSettings:
     wing_min_gain: float = 0.01      # score gain needed to add a mirrored wing
     u_plan_search: bool = True       # ...and rebuilding 2-3 side-by-side ground masses as a U plan
     u_plan_min_gain: float = 0.005   # score gain needed to rebuild as a U plan
+    palette_fit: bool = True         # roof search: measure wall and roof colours from the target before each sweep
+    wing_pairs: bool = True          # roof search: a U plan's mirrored wings get one roof, searched together
+    wing_depth_search: bool = False  # roof search: a wing's hidden back edge searched jointly with its roof
+                                     # (off: no gain offline, ~2x renders, and it moves correct wings)
     footprint_search: bool = False   # before the roof search: refine edges, plan scale and storey heights
                                      # (off: offline on the quick-run massing it fixed t002 but broke t001/t003, ~2.5x renders)
     footprint_steps: tuple = (0.16, 0.08, 0.04)   # relative step sizes, coarse to fine
@@ -448,8 +457,11 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                 return r["roof_iou"] - settings.roof_colour_weight * r["roof_detail_error"]
             return r["iou"] - settings.roof_colour_weight * r["detail_error"]
 
-        def kw(i: int) -> dict:
-            return {"roof_region_mass": i} if region else {}
+        def kw(i: int, twins: tuple = (), host: int | None = None) -> dict:
+            if not region:
+                return {}
+            idx = [i, *twins] + ([host] if host is not None else [])
+            return {"roof_region_mass": idx if len(idx) > 1 else i}
 
         # The massing spec has blank details, so rendering it with massing_only=False only adds the
         # chimneys and rooftop units the search puts on while scoring; they are removed at the end.
@@ -498,23 +510,54 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                 if moved:
                     work = flat
         for _sweep in range(settings.roof_sweeps):
-            changed = False
+            # The colour term compares roof-coloured with wall-coloured pixels, so a palette guessed a
+            # little off can pick the wrong roof (a mansard scored below a gable on t001). Measure the
+            # colours where each material shows; before the first sweep only the walls show (flat-roof
+            # tops are wall-coloured), after it the roofs do too.
+            if settings.palette_fit:
+                fit = await tools.call("fit_palette", {"spec": work, "target_images": targets,
+                                                       "resolution": settings.resolution})
+                tried += 9
+                if fit.get("ok") and fit.get("changed"):
+                    old_pal = work["palette"]
+                    work = {**work, "palette": fit["palette"]}
+                    moved = ", ".join(f"{k} {old_pal[k]} -> {v}" for k, v in fit["palette"].items() if old_pal[k] != v)
+                    notes.append(f"palette fit: {moved} (detail error {fit['detail_error_before']:.3f} -> "
+                                 f"{fit['detail_error_after']:.3f})")
+                    changes += 1
+            changed, done = False, set()
             for i in visible_roof_masses(work):
-                # 1) every shape at a ladder of heights, without attachments
+                if i in done:
+                    continue
+                twins = wing_twins(work, i) if settings.wing_pairs else ()
+                done.update(twins)
+                # A wing's back edge is hidden inside the body it joins, so it is searched together with
+                # the roof, scored inside the union of the wing's and the host's roof regions (the same
+                # pixels for every depth, so the depths can be compared).
+                host = wing_host(work, i) if settings.wing_depth_search else None
+                k_i = kw(i, twins, host)
+                # 1) every shape at a ladder of heights, without attachments (and at each wing depth)
                 bare = _without_attachments(work, i)
-                cands = [("current roof", bare)] + roof_type_candidates(bare, i)
-                res = await _score_all([c for _, c in cands], targets, **kw(i))
+                variants = [("", bare)] + ([(f" ({lab})", v) for lab, v in wing_depth_candidates(bare, i, twins)]
+                                           if host is not None else [])
+                cands = []
+                for vlab, v in variants:
+                    cands += [("current roof" + vlab, v)] + [(lab + vlab, c) for lab, c in roof_type_candidates(v, i, twins)]
+                res = await _score_all([c for _, c in cands], targets, **k_i)
                 tried += len(cands)
                 shapes: dict[str, tuple[float, str, dict]] = {}   # roof shape -> best (iou, label, spec)
+                cur_d = work["masses"][i]["depth"]
                 for (label, cand), r in zip(cands, res):
                     k = roof_key(cand["masses"][i]["roof"])
+                    if k == roof_key(work["masses"][i]["roof"]) and abs(cand["masses"][i]["depth"] - cur_d) > 0.01:
+                        k += " (other wing depth)"   # the same roof on a moved wing is a change, not a keep
                     if r.get("ok") and (k not in shapes or rs(r) > shapes[k][0]):
                         shapes[k] = (rs(r), label, cand)
                 # 2) each shape at its best height again, with chimneys / rooftop units
                 if settings.roof_attachments:
                     att = [(k, lab, c) for k, (_, _, base) in shapes.items()
                            for lab, c in roof_attachment_candidates(base, i)]
-                    res = await _score_all([c for _, _, c in att], targets, **kw(i))
+                    res = await _score_all([c for _, _, c in att], targets, **k_i)
                     tried += len(att)
                     for (k, lab, c), r in zip(att, res):
                         if r.get("ok") and rs(r) > shapes[k][0]:
@@ -531,10 +574,10 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                     work, cur = shapes[cur_k][2], shapes[cur_k][0]   # same roof, best attachments
                 # 3) fine height refinement of the chosen roof (hill-climb between the ladder's rungs)
                 for _ in range(3):
-                    hc = roof_height_candidates(work, i)
+                    hc = roof_height_candidates(work, i, twins)
                     if not hc:
                         break
-                    res = await _score_all([c for _, c in hc], targets, **kw(i))
+                    res = await _score_all([c for _, c in hc], targets, **k_i)
                     tried += len(hc)
                     scored = [(rs(r), label, c) for (label, c), r in zip(hc, res) if r.get("ok")]
                     if not scored:

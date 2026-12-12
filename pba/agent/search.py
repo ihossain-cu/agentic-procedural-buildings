@@ -48,12 +48,13 @@ def roof_key(roof: dict) -> str:
     return f"gable-{roof['ridge_axis']}" if roof["type"] == "gable" else roof["type"]
 
 
-def roof_type_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
+def roof_type_candidates(spec: dict, i: int, twins: tuple[int, ...] = ()) -> list[tuple[str, dict]]:
     """Every roof type x ridge direction x a ladder of heights, searched jointly.
 
     Type and height must be searched together, and each type needs a fine enough height ladder:
     a mansard tried only at a wrong height loses to a hip at the right one. The ladder is a fixed
-    fraction of the smaller footprint side (the usual roof proportions), plus the current height."""
+    fraction of the smaller footprint side (the usual roof proportions), plus the current height.
+    `twins` (see wing_twins) get the same roof, so the two wings of a U plan are searched together."""
     m = spec["masses"][i]
     w, d, cur = m["width"], m["depth"], m["roof"]
     s = min(w, d)
@@ -78,9 +79,93 @@ def roof_type_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
                 and (roof["type"] != "gable" or roof["ridge_axis"] == cur["ridge_axis"]))
         if same:
             continue
-        cand = _apply(spec, [_set_roof(i, roof)])
+        cand = _apply(spec, [_set_roof(k, roof) for k in (i, *twins)])
         if cand is not None:
-            out.append((f"mass {i} ({m['name']}) roof -> {label}", cand))
+            out.append((f"{_names(spec, i, twins)} roof -> {label}", cand))
+    return out
+
+
+def _names(spec: dict, i: int, twins: tuple[int, ...] = ()) -> str:
+    return " and ".join(f"mass {k} ({spec['masses'][k]['name']})" for k in (i, *twins))
+
+
+def _span(m: dict, key: str, size: str) -> tuple[float, float]:
+    return m[key] - m[size] / 2, m[key] + m[size] / 2
+
+
+def wing_host(spec: dict, i: int) -> int | None:
+    """The earlier ground mass that ground mass i projects forward from, if i is such a wing: i's
+    x-extent lies within the host's, its front edge is in front of the host's front, and its back
+    edge lies between the host's front and back edges."""
+    ms = spec["masses"]
+    m = ms[i]
+    if i == 0 or m.get("on_top_of") is not None:
+        return None
+    (ax0, ax1), (af, ab) = _span(m, "x", "width"), _span(m, "y", "depth")
+    for j in range(i):
+        h = ms[j]
+        if h.get("on_top_of") is not None:
+            continue
+        (hx0, hx1), (hf, hb) = _span(h, "x", "width"), _span(h, "y", "depth")
+        if ax0 >= hx0 - 0.3 and ax1 <= hx1 + 0.3 and af < hf - 0.5 and hf - 0.3 <= ab < hb:
+            return j
+    return None
+
+
+TWIN_TOLERANCE = 0.2
+
+
+def wing_twins(spec: dict, i: int) -> tuple[int, ...]:
+    """Later masses that mirror wing i across its host's centre line (same size, storeys and y):
+    the second wing of a U plan."""
+    j = wing_host(spec, i)
+    if j is None:
+        return ()
+    ms, m, cx = spec["masses"], spec["masses"][i], spec["masses"][j]["x"]
+    if abs(m["x"] - cx) < 0.25 * m["width"]:
+        return ()
+    # The planner's two wings are rarely drawn exactly alike, so "the same" allows 20% in size and
+    # position; the pair then gets one roof (heights are in metres, so a slightly smaller wing is fine).
+    close = lambda a, b: abs(a - b) <= TWIN_TOLERANCE * max(abs(a), abs(b), 1.0)
+    return tuple(k for k in range(i + 1, len(ms))
+                 if wing_host(spec, k) == j and ms[k]["num_floors"] == m["num_floors"]
+                 and close(ms[k]["width"], m["width"]) and close(ms[k]["depth"], m["depth"])
+                 and abs(ms[k]["y"] - m["y"]) <= TWIN_TOLERANCE * m["depth"]
+                 and abs((ms[k]["x"] - cx) + (m["x"] - cx)) <= TWIN_TOLERANCE * m["width"])
+
+
+WING_BACK_FRACTIONS = (0.0, 0.25, 0.5, 0.75, 1.0)   # wing back edge: this fraction into the host's depth
+
+
+def wing_depth_candidates(spec: dict, i: int, twins: tuple[int, ...] = ()) -> list[tuple[str, dict]]:
+    """Wing i (and its twins) with its back edge moved to a ladder of positions inside the body it
+    projects from, its front edge kept.
+
+    The planner tends to draw a wing as only the part it sees in front of the main body (6 m deep
+    instead of 14 m). The walls of the hidden part change nothing in the renders, but the wing's roof
+    does: a mansard or a gable on a short wing has the wrong proportions, so the roof search picks
+    another type to match. Searching the back edge together with the roof lets both be right."""
+    j = wing_host(spec, i)
+    if j is None:
+        return []
+    m, h = spec["masses"][i], spec["masses"][j]
+    front, back = _span(m, "y", "depth")
+    hf, hb = _span(h, "y", "depth")
+    out = []
+    for f in WING_BACK_FRACTIONS:
+        nb = hf + f * (hb - hf) + (0.05 if f == 0 else 0.0)   # f = 0: just touching the host
+        if abs(nb - back) < 0.5:
+            continue
+        d = round(nb - front, 2)
+
+        def mut(s, d=d):
+            for k in (i, *twins):
+                mk = s["masses"][k]
+                fk = mk["y"] - mk["depth"] / 2
+                mk["depth"], mk["y"] = d, round(fk + d / 2, 2)
+        cand = _apply(spec, [mut])
+        if cand is not None:
+            out.append((f"{_names(spec, i, twins)} back edge {f:.2f} into mass {j} (depth {d:.2f} m)", cand))
     return out
 
 
@@ -258,7 +343,7 @@ def footprint_candidates(spec: dict, step: float) -> list[tuple[str, dict]]:
     return out
 
 
-def roof_height_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
+def roof_height_candidates(spec: dict, i: int, twins: tuple[int, ...] = ()) -> list[tuple[str, dict]]:
     m = spec["masses"][i]
     cur = m["roof"]
     if cur["type"] == "flat":
@@ -266,9 +351,9 @@ def roof_height_candidates(spec: dict, i: int) -> list[tuple[str, dict]]:
     out = []
     for f in (0.8, 0.9, 1.1, 1.25):  # fine refinement after the joint type x height search
         h = round(cur["height"] * f, 2)
-        cand = _apply(spec, [_set_roof(i, {"height": h})])
+        cand = _apply(spec, [_set_roof(k, {"height": h}) for k in (i, *twins)])
         if cand is not None:
-            out.append((f"mass {i} ({m['name']}) roof height {cur['height']} -> {h}", cand))
+            out.append((f"{_names(spec, i, twins)} roof height {cur['height']} -> {h}", cand))
     return out
 
 

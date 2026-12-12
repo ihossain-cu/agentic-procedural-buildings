@@ -210,6 +210,43 @@ Storeys are still counted on houses, townhouse rows and strip malls. Windows per
 
 **Limitations.** Projected UVs make each face start its pattern from world coordinates, so a pattern can be cut at a window panel's edge. Flat-roof tops are part of the wall boxes and stay plain in the shader. Glass is a flat glossy material with no mullions.
 
+### Wing roofs on L, T and U plans (version 11)
+
+The quick benchmark keeps finding the wrong roofs on wings: a hip or a gable instead of a mansard on t001 and t002, and two different roofs on the two wings of t003. This version adds an offline benchmark for this, finds the causes, and fixes two of them.
+
+**Offline benchmark** (`python -m eval.wing_roofs --scenario visible`). It uses the 36 L, T and U buildings of `eval.make_targets` with seeds 0, 1 and 2 (seed 0 gives t001, t002, t003, ...). Targets are rendered with the numpy stand-in (`tests/mesh_runner.py`). The real `roof_search` node runs through the real MCP server, with no LLM. Each run starts from the true massing with every roof flat, then gets the errors the planner made in the quick runs:
+
+- `noise`: widths and depths ±8%, and wall, roof and trim colours ±25 levels per channel.
+- `visible`: as `noise`, with each wing drawn only where it stands in front of the main body (t001: 7.2 m instead of 14.1 m).
+- `one_u`: U plans only. The main body is 2.5 m off-centre, one wing is drawn as in `visible` and the other is missing.
+
+The score is the share of buildings with all roof types correct (as in `eval.run_eval`).
+
+| Start massing | Before | After | Renders per building, before → after |
+|---|---|---|---|
+| True massing | 31/36 | 32/36 | 281 → 264 |
+| Sizes and colours off (`noise`) | 25/36 | 28/36 | 281 → 276 |
+| Wings drawn only in front of the main body (`visible`) | 25/36 (L 8, T 10, U 7) | 26/36 (L 10, T 8, U 8) | 280 → 273 |
+| U plan with one wing missing (`one_u`) | 9/12 | 8/12 | 325 → 243 |
+
+**Causes** (from runs of the old search with one error removed at a time):
+
+1. **The two wings of a U plan were searched one after the other.** With slightly different sizes they often got different roofs. All 4 U failures in `noise` had one wing right and the other wrong. Even on the true massing, this happened in 3 U plans.
+2. **Colours.** The roof score includes a colour term, so a palette that is a little off can flip the roof type. On t001 it turned a mansard into a gable. In `visible`, giving the true colours raises the score from 25 to 27 of 36.
+3. **Short wings.** With the true wing depth (`noise`) and without it (`visible`), the old search gets the same 25 of 36. The hidden back half of a wing matters on some buildings and not on others.
+
+**Changes:**
+
+- **U wings are searched as a pair** (`AgentSettings.wing_pairs`, on). `search.wing_host` finds the body a wing projects from. `search.wing_twins` finds the wing mirrored across that body: same storeys, size and position within 20%. Every roof candidate and height step is applied to both wings, which also halves the wing renders.
+- **Colours are measured from the target** (`AgentSettings.palette_fit`, on). The new MCP tool `fit_palette` (sandboxed: it renders, but writes nothing outside the workspace) renders the massing once more with each material's colour swapped. The pixels that change are exactly where that material shows. The median per-pixel difference to the target there gives a direction, and the step along it is chosen by rendering six steps and keeping the lowest `detail_error`. The renderer's lighting is not known exactly, so the step is searched rather than assumed. The tool runs before each roof sweep. Before the first sweep only walls can be measured, because flat-roof tops are wall-coloured; after it, roofs can be measured too. On t001 the roof colour moved from #776553 to #6d523c (true #6b4f3a), and the wing got its mansard back.
+- **A wing's hidden back edge can be searched together with its roof** (`search.wing_depth_candidates`, `AgentSettings.wing_depth_search`, **off**). This tries the back edge at 0, 25, 50, 75 and 100% of the host's depth, scored in the union of the wing's and host's roof regions (`score_variants` now accepts a list for `roof_region_mass`). It is off because it did not help: with it, `visible` was 25/36 and `noise` 28/36, at 518–596 renders per building. It also moved correct wings on the true massing (t002: 14.7 m to 11.4 m), because the walls of the hidden part change nothing in the render.
+
+For the agents, all of this happens in the roof search. No spec field, prompt or Blender script changed, and the planner still chooses the palette that the search starts from. Measurement renders stay flat-shaded Workbench.
+
+**Not yet benchmarked with the LLM.** No API key was available, so the numbers above come from the offline benchmark only. Run `eval.run_eval --limit 6` to compare with the version 7 quick run.
+
+**Limitations.** Pairing has a cost: when the pair's roof is wrong, both wings are wrong. In `one_u` this happened once (s1t003: two gables instead of two hips, where the old search had found the hips). A T plan's wing that the planner draws too shallow is still not deepened by default, and the footprint search is still the only step that changes wing depth. The new test, `tests/test_wing_roofs.py`, covers t001 drawn as the planner draws it. The renderer used for testing (`tests/mesh_runner.py`) now computes face normals in one numpy call and broadcasts instead of using `meshgrid`. It produces the same pixels on every building tried and runs 2–3 times faster.
+
 ## Quick start
 
 Requires Python 3.10+, Blender 4.x and an OpenAI API key for a vision-capable model.
@@ -308,7 +345,7 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 
 ## Limitations and next steps
 
-- U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics.
+- U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics. Version 11 pairs the U wings and measures colours (offline: 25 → 26–28 of 36 roof sets correct from planner-style massings); the LLM benchmark has not been re-run since.
 - When a critic or the detail planner cannot produce a valid spec after 3 repairs, the run now keeps the last valid spec (the best massing, or the fixed massing with blank details for the render-and-test feature search to fill in) and carries on; `--no-fallback` restores the old behaviour. The massing planner has no earlier spec, so a failure there still stops the run. The results table above predates this change and has not been re-run.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.
 - Planned: critics as separate services speaking the Agent2Agent (A2A) protocol; tracing (LangSmith or Langfuse); emitting Blender Geometry Nodes graphs; Docker image.
