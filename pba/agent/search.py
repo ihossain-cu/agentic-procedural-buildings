@@ -298,6 +298,56 @@ def flat_roofs(spec: dict) -> dict:
     for m in out["masses"]:
         if m["roof"]["type"] != "flat":
             m["roof"] = {**m["roof"], "type": "flat", "height": 0.0, "parapet_height": 0.6}
+            if m["roof"].get("profile") is not None:
+                m["roof"]["profile"] = None          # a dome's profile is not allowed on a flat roof
+    return out
+
+
+CORNER_FRACTIONS = (0.1, 0.2, 0.3, 0.4)
+COURT_FRACTIONS = (0.35, 0.45, 0.55, 0.65)
+POLYGON_SIDES = (5, 6, 8, 12)
+
+
+def _set_shape(i: int, shape: dict | None) -> Mutation:
+    def f(s: dict) -> None:
+        s["masses"][i]["shape"] = shape
+    return f
+
+
+def shape_candidates(spec: dict, i: int, kinds: bool = False) -> list[tuple[str, dict]]:
+    """Alternatives to a shaped mass's outline, for the planner's choice of kind to be refined by renders:
+    the corner size, which corners, and chamfered <-> rounded for cut corners; the number of sides and
+    polygon <-> circle for round plans; the court's size for a courtyard; and a plain rectangle in case
+    the planner saw a shape that is not there. Rectangular masses get none, so buildings without shapes
+    are searched exactly as before. Invalid candidates (e.g. a dome left on a rectangle) are dropped.
+    The kind itself changes only with kinds=True (AgentSettings.shape_kind_search, off by default)."""
+    m = spec["masses"][i]
+    cur = m.get("shape") or {}
+    kind = cur.get("kind", "rect")
+    if kind == "rect":
+        return []
+    opts: list[tuple[str, dict | None]] = [("plain rectangle", None)] if kinds else []
+    if kind in ("chamfered", "rounded"):
+        for k in (("chamfered", "rounded") if kinds else (kind,)):
+            for corners in ("all", "front"):
+                for c in CORNER_FRACTIONS:
+                    opts.append((f"{k} {corners} corners {c}", {"kind": k, "corner": c, "corners": corners}))
+    elif kind in ("polygon", "circle"):
+        if kind == "polygon" or kinds:
+            opts += [(f"polygon, {n} sides", {"kind": "polygon", "sides": n}) for n in POLYGON_SIDES]
+        if kinds:
+            opts.append(("circle", {"kind": "circle"}))
+    elif kind == "courtyard":
+        opts += [(f"courtyard, court {c}", {"kind": "courtyard", "court": c}) for c in COURT_FRACTIONS]
+    out = []
+    for label, shape in opts:
+        full = None if shape is None else {**{"corner": 0.2, "corners": "all", "sides": 8, "court": 0.5}, **shape}
+        same = full is None and kind == "rect" or full is not None and all(full.get(k) == cur.get(k) for k in shape)
+        if same:
+            continue
+        cand = _apply(spec, [_set_shape(i, full)])
+        if cand is not None:
+            out.append((f"mass {i} ({m['name']}) shape -> {label}", cand))
     return out
 
 

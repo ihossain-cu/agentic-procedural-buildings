@@ -255,7 +255,7 @@ For the agents, all of this happens in the roof search. No spec field, prompt or
 
 *The five `pba.smoke.SHAPE_EXAMPLES`, drawn by the numpy test renderer (`tests/mesh_runner.py`, which matches Blender Workbench silhouettes at IoU >= 0.999 on the fixtures). They have not been rendered in Blender yet.*
 
-Non-rectangular buildings come in four steps. Step 1 (pba 0.5) added footprints and their walls, windows and flat roofs. Step 2 (pba 0.6) adds hip roofs, domes and spires on them. Step 3 (pba 0.7) adds porticos, colonnades and more bay-window shapes. Shape-aware agent search with a benchmark comes next.
+Non-rectangular buildings come in four steps. Step 1 (pba 0.5) added footprints and their walls, windows and flat roofs. Step 2 (pba 0.6) adds hip roofs, domes and spires on them. Step 3 (pba 0.7) adds porticos, colonnades and more bay-window shapes. Step 4 (pba 0.8) adds samplers, an outline search and an offline benchmark.
 
 - **`shape`** is a new optional field on each mass. `kind` is one of `rect`, `chamfered` (corners cut at 45 degrees), `rounded`, `polygon` (5 to 12 sides, one flat side facing the front), `circle` (24 facets) or `courtyard` (a ring of wings of equal width round an open court). It also has `corner` (cut or radius as a share of the shorter side) with `corners` = all, front or back, then `sides`, and `court`. **`width` and `depth` stay the size of the mass's box.** Every rectangle-based rule, the cameras, the roof regions, the search moves and the urban town layout therefore still hold, as conservative bounds. A null shape, or `kind = rect`, gives exactly the old payload and mesh. A test hashes the meshes and payloads of the 5 fixtures, 120 random layouts and 40 building-type samples, and all 165 are byte-identical to pba 0.4.
 - **Geometry** (`pba/footprint.py`, standard library only, so it runs in Blender): outlines, edges with outward normals, a convex offset (for cornices, bands and parapets), and point-in-outline tests. `Geometry.extrude` builds a prism over a convex outline, optionally with a paired hole for a courtyard or a parapet ring, with faces wound explicitly. `build_shaped_mass` puts the door, shop windows, porch, steps, bays, balconies, canopy and sign band on the straight front edge, using the same code as a rectangle's front (`front_floor`, factored out of `build_mass`). Every other wall gets windows at the front's density, as many as fit. A circle gets `2 x windows_per_floor` windows spread evenly round it, symmetric about the front. Cornices, floor bands and parapets follow the outline and the court.
@@ -299,6 +299,44 @@ The extra faces come from windows on the added walls, not from the curves: a rou
 - **Search** (`type_toggles`, only once the planner names a building type, so generic buildings are searched as before): houses try a portico on or off and the other two bay shapes; malls try a square colonnade.
 - **Prompt**: one more paragraph. The LLM chooses whether there is a portico, its style, columns and storeys, the colonnade and the bay shape. The code builds all the sizes.
 - **Faces**: the town hall is 466 faces, the arcade street 750 and the bay house 205. A classical column is 38 faces (12-sided shaft, base and capital), a round one 10 and a square one 6.
+
+**Agents and the offline benchmark (step 4, pba 0.8).**
+
+- **Samplers** (`pba/shaped.py`, `SHAPED_LAYOUTS`): `rotunda`, `pavilion`, `courtyard`, `chamfered_block`, `corner_tower` and `chapel`. These include domes of all three profiles, spires, hips round polygons and courtyards, and porticos. `sample_spec(rng, kind)` and `eval.make_targets --layouts` accept them. They are kept apart from `LAYOUTS`, so every older seed and benchmark target is unchanged.
+- **Outline search** (`search.shape_candidates`, the last step of `roof_search`, `AgentSettings.shape_search`, on). The planner names the kind. The search measures the corner size (0.1–0.4) and which corners (all or front), the number of sides (5, 6, 8 or 12) and the court (0.35–0.65). It scores massing silhouettes with the roofs just found, and needs a gain of 0.002 IoU. Masses without a shape get no candidates, so other buildings are searched exactly as before.
+- **Kind search** (`shape_kind_search`, **off**): this also tries the neighbouring kinds (chamfered ↔ rounded, polygon ↔ circle, a plain rectangle).
+- **Report**: `param_report` gains `shape_kinds_correct` and `shape_feature_accuracy`, over 7 features: a shaped footprint, dome, spire, portico, colonnade, bay shapes and oriels. `eval.run_eval` prints both. The older metrics are computed as before.
+- **Prompt**: the planner is told to choose the kind from the three-quarter view, because a front view cannot tell a round or cut corner from a square one. The search then measures the proportions.
+- `search.flat_roofs` now clears a dome's profile, which would otherwise make the flat-roofed spec invalid.
+
+**Offline benchmark** (`python -m eval.shaped --scenario planner`). It uses 18 buildings, 3 of each shaped kind (seed 0), rendered front and three-quarter with the numpy stand-in. The real `roof_search` node runs through the real MCP server, with no LLM. Each run starts with every roof flat:
+
+- `true`: the true massing.
+- `planner`: the right kind with default proportions (corner 0.2 on all corners, 8 sides, court 0.5), sizes ±8% and colours ±25 levels.
+- `swapped`: as `planner`, with the kind confused with its neighbour (chamfered ↔ rounded, polygon ↔ circle).
+
+Scores count buildings, out of 18:
+
+| Start | Search | Kinds right | Kinds and proportions right | Roof types right | Renders |
+|---|---|---|---|---|---|
+| true | outline search (default) | 18 | 17 | 15 | 154 |
+| true | + kind search | 15 | 14 | 15 | 159 |
+| planner | no outline search | 18 | 11 | 16 | 150 |
+| planner | outline search (default) | 18 | 12 | 16 | 155 |
+| planner | + kind search | 12 | 7 | 16 | 162 |
+| swapped | outline search (default) | 3 | 1 | 12 | 162 |
+| swapped | + kind search | 10 | 7 | 12 | 169 |
+
+By kind, in `planner` with the default search: rotundas, chamfered blocks and courtyards come out with every kind and proportion right in 8 of 9; pavilions 2 of 3; corner towers 2 of 3; chapels 0 of 3.
+
+**What this shows:**
+
+1. **The first version made things worse, and was changed.** It searched outlines before the roofs, on flat-roofed silhouettes. The outline then bent to imitate the missing roof: a circle under a dome became a pentagon, and an octagon under a hip became a circle. On the true massing only 6 of 18 kept their proportions. Searching after the roof search, with the roofs in place, gives 17 of 18.
+2. **The outline search gains little over the planner's defaults** (11 → 12 of 18). Corner sizes and courts are found, but **polygon sides are not**: a 6-sided and an 8-sided tower differ by a few pixels in both views, and the search picks 5 or 12 sides about as often as the truth. All 3 chapel towers fail this way.
+3. **Kind search fixes confused kinds but breaks right ones.** It is off by default, because a planner that names the right kind loses more than a planner that confuses it gains. The planner's choice is the better signal, so the prompt asks it to look at the three-quarter view.
+4. **Roof misses** in `planner` are 2 small towers: a chapel spire found as a hip, and a corner tower's dome found as a spire. A 6–9 m tower's roof covers few pixels. On the true massing, a rotunda's low cone was also found as a spire.
+
+The LLM benchmark (`eval.run_eval` on `--layouts rotunda,...`) needs an API key and was not run.
 
 **Limitations.** Domes and spires stand straight on the walls, with no drum, lantern or finial. The onion dome is faceted (8 rings). Columns have no entasis or fluting, and pediments have no cornice or moulding. A colonnade has no arches yet. Dormers are not built on shaped roofs, and gables do not intersect one another (a cross-shaped church roof is still two separate gables). Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
 
@@ -378,7 +416,7 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 470 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 484 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 
@@ -401,7 +439,7 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 
 ## Limitations and next steps
 
-- Shaped footprints (version 12): the agents can choose them and the roof search covers domes and spires, but nothing searches over the shapes themselves yet, and no benchmark includes them.
+- Shaped footprints (version 12): polygon side counts are not recovered from renders (offline, 0 of 3 chapel towers), and the shaped benchmark has only been run offline, without the LLM.
 - U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics. Version 11 pairs the U wings and measures colours (offline: 25 → 26–28 of 36 roof sets correct from planner-style massings); the LLM benchmark has not been re-run since.
 - When a critic or the detail planner cannot produce a valid spec after 3 repairs, the run now keeps the last valid spec (the best massing, or the fixed massing with blank details for the render-and-test feature search to fill in) and carries on; `--no-fallback` restores the old behaviour. The massing planner has no earlier spec, so a failure there still stops the run. The results table above predates this change and has not been re-run.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.

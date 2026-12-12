@@ -119,6 +119,8 @@ Model: {llm.model_name}; iterations {args.massing_iterations} massing + {args.de
 | Mean feature accuracy (8 detail features) | {mean('feature_accuracy')} |
 | Building type correct (house / townhouse / mall / generic) | {pct('building_type_correct')} |
 | Mean building-type feature accuracy (10 features) | {mean('type_feature_accuracy')} |
+| Footprint kinds correct (rect / chamfered / rounded / polygon / circle / courtyard) | {pct('shape_kinds_correct')} |
+| Mean shape feature accuracy (7 features: shaped footprint, dome, spire, portico, colonnade, bay shapes, oriels) | {mean('shape_feature_accuracy')} |
 | **Cost** | |
 | Mean massing / detail iterations | {mean('massing_iterations')} / {mean('detail_iterations')} |
 | Mean self-repairs per run | {mean('self_repairs')} |

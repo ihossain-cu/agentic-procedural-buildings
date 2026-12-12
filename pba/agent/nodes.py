@@ -18,7 +18,8 @@ Render-and-test search (no LLM) settles discrete choices the vision agents guess
                    wings as one pair, with one roof), every roof type /
                    ridge direction at a ladder of heights, each also tried with chimneys and rooftop
                    units (the target shows them), scored by silhouette IoU minus a colour term (a wing's
-                   roof inside the main body's outline changes colours, not the silhouette); two sweeps
+                   roof inside the main body's outline changes colours, not the silhouette); two sweeps;
+                   then the outlines of shaped masses (corner size, sides, court; version 12)
   feature_search   after the detail planner: window counts for every mass (two sweeps), scored by the
                    detected window rows including window POSITIONS; then each on/off detail (balconies, cornice, bands, pilasters,
                    storefront, dormers, chimneys, rooftop units) toggled per mass, scored by detail_error
@@ -68,6 +69,7 @@ from .search import (
     roof_height_candidates,
     roof_key,
     roof_type_candidates,
+    shape_candidates,
     strip_attachments,
     visible_roof_masses,
     window_count_candidates,
@@ -108,6 +110,11 @@ class AgentSettings:
     footprint_steps: tuple = (0.16, 0.08, 0.04)   # relative step sizes, coarse to fine
     footprint_max_moves: int = 6     # accepted moves per step size
     footprint_min_gain: float = 0.002  # silhouette IoU gain needed to accept a move
+    shape_search: bool = True        # after the roof search: refine shaped masses' outlines (corner size,
+                                     # corners, sides, court; rectangles are never offered a shape)
+    shape_kind_search: bool = False  # ...and also try the neighbouring kinds (chamfered <-> rounded, polygon
+                                     # <-> circle, a plain rectangle); off: offline it replaced correct kinds
+    shape_min_gain: float = 0.002    # silhouette IoU gain needed to change an outline
     roof_colour_weight: float = 4.0  # roof search score = IoU - weight x detail_error (0 = IoU only)
     roof_score: str = "region"       # "region": score each roof where it can appear; "whole": the whole image
     max_repairs: int = 3
@@ -589,6 +596,33 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                     work, cur, changed, changes = c, iou, True, changes + 1
             if not changed:
                 break
+        # 4) the outlines of shaped masses (version 12): the planner names the kind (chamfered, polygon,
+        # courtyard...) but cannot measure its corner size, number of sides or court. Scored on massing
+        # silhouettes WITH the roofs just found: with flat roofs the outline was bent to imitate the roof
+        # (a circle under a dome became a pentagon). Masses without a shape are skipped, so other
+        # buildings are searched as before.
+        if settings.shape_search and any((m.get("shape") or {}).get("kind", "rect") != "rect" for m in work["masses"]):
+            bare = strip_attachments(work)
+            r0 = (await _score_all([bare], targets, massing_only=True))[0]
+            tried += 1
+            if r0.get("ok"):
+                cur = r0["iou"]
+                for i in range(len(bare["masses"])):
+                    for _ in range(3):
+                        sc_ = shape_candidates(bare, i, kinds=settings.shape_kind_search)
+                        if not sc_:
+                            break
+                        res = await _score_all([c for _, c in sc_], targets, massing_only=True)
+                        tried += len(sc_)
+                        scored = [(r["iou"], label, c) for (label, c), r in zip(sc_, res) if r.get("ok")]
+                        if not scored:
+                            break
+                        sc, label, c = max(scored, key=lambda t: t[0])
+                        if sc <= cur + settings.shape_min_gain:
+                            break
+                        notes.append(f"shape search: {label} (silhouette IoU {cur:.3f} -> {sc:.3f})")
+                        bare, cur, changes = c, sc, changes + 1
+                work = {**work, "masses": bare["masses"]}
         update = {"search_renders": state.get("search_renders", 0) + tried,
                   "search_changes": state.get("search_changes", 0) + changes,
                   "notes": notes or [f"roof search: tried {tried} alternatives, kept the critic's roofs"]}
