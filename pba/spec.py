@@ -132,6 +132,18 @@ class PorchSpec(BaseModel):
     posts: int = Field(2, ge=2, le=8, description="Posts along the porch's front edge.")
 
 
+class PorticoSpec(BaseModel):
+    """A columned porch in front of the door, with an entablature and usually a pediment (classical
+    fronts, civic buildings, plantation houses). The code sizes the columns."""
+    columns: int = Field(4, ge=2, le=8, description="Columns across the front of the portico.")
+    style: Literal["square", "round", "classical"] = Field("round", description="square piers, plain round columns, "
+                                                                                 "or classical (base and capital).")
+    pediment: bool = Field(True, description="Triangular gable on top; false = a flat top.")
+    storeys: int = Field(1, ge=1, le=4, description="Storeys the columns rise through (2+ = a giant order).")
+    depth: float = Field(3.0, ge=1.5, le=5.0, description="How far it projects from the front wall (m).")
+    width_fraction: float = Field(0.5, ge=0.25, le=1.0, description="Share of the front it spans, centred on the door.")
+
+
 class MassDetails(BaseModel):
     facade: FacadeSpec = Field(default_factory=FacadeSpec)
     has_door: bool = Field(False, description="Door centred on this mass's front facade (ground masses only).")
@@ -151,6 +163,14 @@ class MassDetails(BaseModel):
     porch: Optional[PorchSpec] = Field(None, description="Covered porch in front of each door (ground masses only); null for none.")
     bay_windows: int = Field(0, ge=0, le=4, description="Angled bay windows projecting from the front of each unit, beside the door.")
     bay_full_height: bool = Field(False, description="Bay windows rise through every storey instead of the ground floor only.")
+    bay_shape: Optional[Literal["angled", "box", "round"]] = Field(
+        None, description="Bay windows: angled (45-degree sides), box (square) or round; null = angled.")
+    bay_start_floor: Optional[int] = Field(None, ge=1, le=29, description="Oriel: the storey (0 = ground) the bay windows "
+                                                                          "start on, standing on a corbel; null = the ground floor.")
+    portico: Optional[PorticoSpec] = Field(None, description="Columned porch with entablature and pediment in front of the "
+                                                             "door (ground masses with one unit); null for none.")
+    colonnade: Optional[Literal["square", "round", "classical"]] = Field(
+        None, description="A covered walk on columns of this style along the whole ground-floor front; null for none.")
     garage_door: bool = Field(False, description="A wide garage door on the ground floor of each unit (beside the door if there is one).")
     facade_side: Literal["front", "left", "right"] = Field(
         "front", description="Which way this mass's facade (door, shop windows, porch, bays, the windows_per_floor side) faces: "
@@ -329,11 +349,52 @@ class BuildingSpec(BuildingSpecFields):
             front = [k for k, on in (("has_door", d.has_door), ("storefront", f.storefront), ("porch", d.porch is not None),
                                      ("front_steps", d.front_steps), ("bay_windows", d.bay_windows),
                                      ("garage_door", d.garage_door), ("canopy", f.canopy), ("sign_band", f.sign_band),
-                                     ("curtain_wall", f.curtain_wall), ("units", d.units > 1)) if on]
+                                     ("curtain_wall", f.curtain_wall), ("units", d.units > 1),
+                                     ("portico", d.portico is not None), ("colonnade", d.colonnade is not None)) if on]
             if front:
                 hint = "use polygon with more sides, or" if kind == "polygon" else "use polygon (sides >= 6) or"
                 errs.append(f"{tag}: a {kind} footprint has no straight front wall for {', '.join(front)}; {hint} put "
                             f"them on another mass")
+        return errs
+
+    def _check_columns(self, i: int, tag: str) -> list[str]:
+        """Bay shapes and oriels, porticos and colonnades (ground masses with a straight front)."""
+        m, d, f = self.masses[i], self.details[i], self.details[i].facade
+        errs = []
+        if (d.bay_shape is not None or d.bay_start_floor is not None) and not d.bay_windows:
+            errs.append(f"{tag}: bay_shape and bay_start_floor need bay_windows >= 1")
+        if d.bay_start_floor is not None and d.bay_start_floor >= m.num_floors:
+            errs.append(f"{tag}: bay_start_floor must be below the top storey (at most {m.num_floors - 1})")
+        if d.portico is not None:
+            pt = d.portico
+            if not d.has_door:
+                errs.append(f"{tag}: a portico stands in front of the door, so set has_door true or remove it")
+            if d.porch is not None:
+                errs.append(f"{tag}: choose a porch or a portico, not both")
+            if d.units > 1:
+                errs.append(f"{tag}: a portico needs units = 1 (it is centred on the one door)")
+            if pt.storeys > m.num_floors:
+                errs.append(f"{tag}: portico.storeys ({pt.storeys}) must be at most num_floors ({m.num_floors})")
+            elif d.has_door:
+                along = self.facade_extent(i)[0]
+                pw = min(pt.width_fraction * along, along - 0.2)
+                height = sum(self.floor_heights(i)[:pt.storeys]) - 0.6
+                dia = min(max(0.1 * height, 0.35), 1.0)
+                if pw < d.door_width + 2 * dia + 0.6:
+                    errs.append(f"{tag}: the portico ({pw:.1f} m) is too narrow for the door and its columns; raise "
+                                f"portico.width_fraction or use a narrower door")
+                elif (pw - dia - 0.2) / (pt.columns - 1) < dia + 0.6:
+                    most = max(2, int((pw - dia - 0.2) / (dia + 0.6)) + 1)
+                    errs.append(f"{tag}: {pt.columns} columns {dia:.2f} m thick do not fit across the {pw:.1f} m portico; "
+                                f"use at most {most} columns or a wider portico")
+        if d.colonnade is not None:
+            used = [k for k, on in (("porch", d.porch is not None), ("portico", d.portico is not None),
+                                    ("canopy", f.canopy), ("front_steps", d.front_steps),
+                                    ("ground-floor bay_windows", d.bay_windows and not d.bay_start_floor)) if on]
+            if used:
+                errs.append(f"{tag}: a colonnade covers the whole ground-floor front, so it cannot go with {', '.join(used)}")
+            if self.facade_extent(i)[0] < 6.0:
+                errs.append(f"{tag}: a colonnade needs a front at least 6 m long")
         return errs
 
     def _check_details(self, i: int, tag: str) -> list[str]:
@@ -400,7 +461,8 @@ class BuildingSpec(BuildingSpecFields):
                             f"so every unit gets the same windows")
         if not ground:
             used = [k for k, on in (("porch", d.porch is not None), ("front_steps", d.front_steps), ("garage_door", d.garage_door),
-                                    ("bay_windows", d.bay_windows), ("canopy", f.canopy), ("sign_band", f.sign_band)) if on]
+                                    ("bay_windows", d.bay_windows), ("canopy", f.canopy), ("sign_band", f.sign_band),
+                                    ("portico", d.portico is not None), ("colonnade", d.colonnade is not None)) if on]
             if used:
                 errs.append(f"{tag}: {', '.join(used)} are only allowed on ground masses (on_top_of null)")
             return errs
@@ -408,8 +470,10 @@ class BuildingSpec(BuildingSpecFields):
             errs.append(f"{tag}: a porch or front_steps lead to a door, so set has_door true or remove them")
         if d.garage_door and f.storefront:
             errs.append(f"{tag}: a mass cannot have both a storefront and a garage_door")
-        if d.bay_windows and f.storefront:
-            errs.append(f"{tag}: bay_windows replace ordinary windows, so they cannot go on a storefront mass")
+        if d.bay_windows and f.storefront and not d.bay_start_floor:
+            errs.append(f"{tag}: bay_windows replace ordinary windows, so they cannot go on a storefront mass "
+                        f"(an oriel, bay_start_floor >= 1, can)")
+        errs += self._check_columns(i, tag)
         if d.bay_windows and f.windows_per_floor == 0:
             errs.append(f"{tag}: bay_windows sit on window columns, so windows_per_floor must be at least units")
         if f.sign_band and not f.storefront:
@@ -501,6 +565,9 @@ class BuildingSpec(BuildingSpecFields):
                                   front_run=list(run) if run else None)
             else:                                   # absent for rectangles: the payload stays as it was
                 masses[-1].pop("shape", None)
+            for key in ("bay_shape", "bay_start_floor", "portico", "colonnade"):
+                if masses[-1].get(key) is None:
+                    masses[-1].pop(key, None)
             if masses[-1]["roof"].get("profile") is None:
                 masses[-1]["roof"].pop("profile", None)
         out = {"palette": self.palette.model_dump(), "masses": masses, "placement": self.placement.model_dump()}

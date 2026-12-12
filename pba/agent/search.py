@@ -455,10 +455,21 @@ def type_toggles(spec: dict, i: int) -> list[tuple[str, Mutation]]:
         detail("front_steps", 3 if btype == "townhouse" else 2, 0)
         if f["windows_per_floor"] and not f["storefront"]:
             detail("bay_windows", 1, 0)
+    if btype == "house" and d.get("has_door") and not d.get("porch") and d.get("units", 1) == 1:
+        detail("portico", {"columns": 4, "style": "round", "pediment": True, "storeys": 1, "depth": 2.6,
+                           "width_fraction": 0.45}, None)
+    if btype in ("house", "townhouse") and d.get("bay_windows"):
+        cur = d.get("bay_shape") or "angled"
+        for shape in ("angled", "box", "round"):
+            if shape != cur:
+                out.append((f"{name} bay_shape {cur} -> {shape}",
+                            lambda s, shape=shape: s["details"][i].__setitem__("bay_shape", None if shape == "angled" else shape)))
     if btype == "house" and not d.get("has_door") and m["num_floors"] == 1:
         detail("garage_door", True, False)
     if btype == "townhouse":
         detail("party_walls", True, False)
+    if btype == "mall" and not f.get("canopy") and not d.get("porch") and not d.get("portico"):
+        detail("colonnade", "square", None)
     if btype == "mall":
         flag("canopy")
         if f["storefront"]:
