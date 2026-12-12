@@ -23,6 +23,12 @@ centre; width is its size in x, depth its size in y.
 - Roofs: flat (with parapet_height), gable (ridge_axis x = ridge parallel to the front so the front
   shows a sloping roof; y = the triangular gable end faces the front), hip, or mansard (steep sides,
   flat top). height is the rise above the walls (>= 0.5 for gable, hip, mansard).
+- shape (null = rectangle) is the outline inside the width x depth box, which stays the size of the box:
+  chamfered or rounded corners (corner = cut or radius as a fraction of the shorter side; corners all,
+  front or back), polygon (sides; a flat side faces the front: octagonal towers, hexagonal pavilions),
+  circle (rotunda, round corner tower), courtyard (wings round an open court; court = its share of the
+  shorter side). Shaped masses take flat roofs for now. A circle has no straight front, so its door and
+  shop windows go on another mass.
 
 Details, one entry per mass in the same order:
 - facade: windows_per_floor across the front and back of every storey (sides get a proportional

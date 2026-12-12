@@ -36,7 +36,8 @@ flowchart LR
 
 ### What the generator can build
 
-- Up to 6 rectangular masses: L, T and U plans, podium + tower, stepped setbacks
+- Up to 6 masses: L, T and U plans, podium + tower, stepped setbacks
+- Footprints that are rectangles, or (version 12) have chamfered or rounded corners, are regular polygons, circles, or courtyard blocks
 - Flat (with parapet), gable (either orientation), hip and mansard roofs
 - Window grids, storefronts, cornices, floor bands, pilasters, doors, balconies
 - Dormers, chimneys, rooftop mechanical units
@@ -247,6 +248,34 @@ For the agents, all of this happens in the roof search. No spec field, prompt or
 
 **Limitations.** Pairing has a cost: when the pair's roof is wrong, both wings are wrong. In `one_u` this happened once (s1t003: two gables instead of two hips, where the old search had found the hips). A T plan's wing that the planner draws too shallow is still not deepened by default, and the footprint search is still the only step that changes wing depth. The new test, `tests/test_wing_roofs.py`, covers t001 drawn as the planner draws it. The renderer used for testing (`tests/mesh_runner.py`) now computes face normals in one numpy call and broadcasts instead of using `meshgrid`. It produces the same pixels on every building tried and runs 2–3 times faster.
 
+### Shaped footprints (version 12, pba 0.5)
+
+![A rounded corner block with a round corner tower, an octagonal pavilion, and a courtyard block with a stair tower](docs/shaped_footprints.png)
+
+*The three `pba.smoke.SHAPE_EXAMPLES`, drawn by the numpy test renderer (`tests/mesh_runner.py`, which matches Blender Workbench silhouettes at IoU >= 0.999 on the fixtures). Blender renders of these come with the roofs in the next step.*
+
+This is the first of four steps towards non-rectangular buildings. It adds footprints and the walls, windows and flat roofs that go with them. Pitched roofs, domes and spires on these footprints, porticos and more bay-window shapes, and the agent search come next.
+
+- **`shape`** is a new optional field on each mass. `kind` is one of `rect`, `chamfered` (corners cut at 45 degrees), `rounded`, `polygon` (5 to 12 sides, one flat side facing the front), `circle` (24 facets) or `courtyard` (a ring of wings of equal width round an open court). It also has `corner` (cut or radius as a share of the shorter side) with `corners` = all, front or back, then `sides`, and `court`. **`width` and `depth` stay the size of the mass's box.** Every rectangle-based rule, the cameras, the roof regions, the search moves and the urban town layout therefore still hold, as conservative bounds. A null shape, or `kind = rect`, gives exactly the old payload and mesh. A test hashes the meshes and payloads of the 5 fixtures, 120 random layouts and 40 building-type samples, and all 165 are byte-identical to pba 0.4.
+- **Geometry** (`pba/footprint.py`, standard library only, so it runs in Blender): outlines, edges with outward normals, a convex offset (for cornices, bands and parapets), and point-in-outline tests. `Geometry.extrude` builds a prism over a convex outline, optionally with a paired hole for a courtyard or a parapet ring, with faces wound explicitly. `build_shaped_mass` puts the door, shop windows, porch, steps, bays, balconies, canopy and sign band on the straight front edge, using the same code as a rectangle's front (`front_floor`, factored out of `build_mass`). Every other wall gets windows at the front's density, as many as fit. A circle gets `2 x windows_per_floor` windows spread evenly round it, symmetric about the front. Cornices, floor bands and parapets follow the outline and the court.
+- **Validation**, with messages written for the LLM. Shaped masses take flat roofs in this version. A circle (or a polygon whose front side is under 2 m) has no straight front, so a door, storefront, porch or bays there are refused with "put them on another mass". On a circle, windows must fit its facets. A courtyard needs wings at least 2.5 m wide and a court at least 3 m each way. A mass standing on a shaped mass must lie inside its outline and off its court.
+- **Mesh checks** (`tests/test_shapes.py`, 39 tests). Every part is closed and consistently wound with positive volume, which also holds for the non-convex rings. There are no zero-area faces or NaNs, the bbox stays within the box plus the cornice, UVs are finite, the same spec always gives the same mesh, outline areas match the analytic values, and offsets move every edge by the same distance.
+- **Agents**: the schema the planners fill now includes `shape`, and the conventions prompt has one paragraph on it. Nothing else in the agents changed yet, so the search never proposes a shape. Shape-aware search and the benchmark come in step 4.
+- **Raw meshes and urban**: the raw-mesh format is unchanged. A shaped building's faces are ordinary convex polygons, and urban's mesh check accepts them. Urban needs no code change. With pba 0.5 installed, its 229 tests pass and a default town still lays out in about 1 s, because urban does not use shapes yet.
+
+| Building (20 x 20 m, 4 storeys, 5 windows per floor, cornice) | Faces | Windows | Build time |
+|---|---|---|---|
+| rect | 516 | 80 | 0.30 ms |
+| chamfered | 724 | 112 | 0.61 ms |
+| rounded | 988 | 144 | 0.84 ms |
+| octagon | 1,012 | 160 | 0.84 ms |
+| circle | 388 | 40 | 0.36 ms |
+| courtyard | 736 | 112 | 0.61 ms |
+
+The extra faces come from windows on the added walls, not from the curves: a rounded corner with 0.9 m windows gets one window per facet. 200 random rectangular buildings still build in 0.18 s (268,584 faces). `pba.stress` needs Blender and was not run.
+
+**Limitations.** Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
+
 ## Quick start
 
 Requires Python 3.10+, Blender 4.x and an OpenAI API key for a vision-capable model.
@@ -317,12 +346,13 @@ pba/mcp_server.py      MCP server exposing Blender
 pba/measure.py         window detection, silhouette diagnosis, detail error
 pba/metrics.py         IoU + SSIM
 pba/geometry.py        building geometry in plain Python: one merged mesh per building, no Blender needed
+pba/footprint.py       footprint outlines for shaped masses (chamfered, rounded, polygon, circle, courtyard)
 pba/blender_runner.py  headless Blender runner (single, batch, and multi-building scenes)
 pba/stress.py          district-scale stress test: many placed buildings in one scene
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 189 unit tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 373 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 
@@ -345,6 +375,7 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 
 ## Limitations and next steps
 
+- Shaped footprints (version 12) take flat roofs only, and the agents do not search over them yet.
 - U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics. Version 11 pairs the U wings and measures colours (offline: 25 → 26–28 of 36 roof sets correct from planner-style massings); the LLM benchmark has not been re-run since.
 - When a critic or the detail planner cannot produce a valid spec after 3 repairs, the run now keeps the last valid spec (the best massing, or the fixed massing with blank details for the render-and-test feature search to fill in) and carries on; `--no-fallback` restores the old behaviour. The massing planner has no earlier spec, so a failure there still stops the run. The results table above predates this change and has not been re-run.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.

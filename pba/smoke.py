@@ -8,8 +8,9 @@ every feature: wings, a podium tower, setback tiers, all four roof types,
 storefronts, cornices, floor bands, pilasters, balconies, dormers, chimneys and
 rooftop units. Then four building types (TYPE_EXAMPLES) that use the newer details:
 porches, front steps, bay windows, garage doors, units with party walls, shop canopies and
-sign bands, glazed fronts, and wings whose facade faces a courtyard. Open the PNGs to confirm
-the geometry looks right.
+sign bands, glazed fronts, and wings whose facade faces a courtyard. Then the shaped footprints
+(SHAPE_EXAMPLES): chamfered and rounded corners, a polygon tower, a rotunda and a courtyard block.
+Open the PNGs to confirm the geometry looks right.
 """
 
 from __future__ import annotations
@@ -154,12 +155,52 @@ TYPE_EXAMPLES = {
 }
 
 
+SHAPE_EXAMPLES = {
+    "corner_block": {   # rounded front corners, shops below, with a round corner tower
+        "palette": {"wall": "#d8c3a5", "roof": "#5b5b5b", "trim": "#f4efe4"},
+        "masses": [
+            {"name": "main", "width": 24, "depth": 14, "num_floors": 4,
+             "shape": {"kind": "rounded", "corner": 0.35, "corners": "front"}, "roof": {"type": "flat"}},
+            {"name": "corner tower", "x": 12, "y": -7, "width": 8, "depth": 8, "num_floors": 6,
+             "shape": {"kind": "circle"}, "roof": {"type": "flat", "parapet_height": 0.9}},
+        ],
+        "details": [
+            {"facade": facade(6, storefront=True, cornice=True, floor_bands=True), "units": 3, "has_door": True},
+            {"facade": facade(4, w=0.8, cornice=True)},
+        ],
+    },
+    "octagon_pavilion": {
+        "palette": {"wall": "#e9e4d8", "roof": "#3f4a52", "trim": "#ffffff", "door": "#2d4a3e"},
+        "masses": [
+            {"name": "pavilion", "width": 14, "depth": 14, "num_floors": 2, "shape": {"kind": "polygon", "sides": 8},
+             "roof": {"type": "flat", "parapet_height": 0.8}},
+        ],
+        "details": [
+            {"facade": facade(2, w=1.4, h=1.8, cornice=True, pilasters=True), "has_door": True, "front_steps": 3},
+        ],
+    },
+    "courtyard_block": {
+        "palette": {"wall": "#b5651d", "roof": "#4a3b32", "trim": "#e8dcc8"},
+        "masses": [
+            {"name": "block", "width": 34, "depth": 26, "num_floors": 5,
+             "shape": {"kind": "courtyard", "court": 0.45}, "roof": {"type": "flat", "parapet_height": 0.6}},
+            {"name": "stair tower", "x": 0, "y": 10, "width": 5, "depth": 5, "num_floors": 2, "on_top_of": 0,
+             "shape": {"kind": "chamfered", "corner": 0.25}, "roof": {"type": "flat", "parapet_height": 0.4}},
+        ],
+        "details": [
+            {"facade": facade(10, cornice=True, floor_bands=True), "has_door": True, "door_width": 2.4, "chimneys": 2},
+            {"facade": facade(1)},
+        ],
+    },
+}
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--massing-only", action="store_true")
     args = p.parse_args()
     runner = BlenderRunner(Path("workspace"))
-    for name, data in {**EXAMPLES, **TYPE_EXAMPLES}.items():
+    for name, data in {**EXAMPLES, **TYPE_EXAMPLES, **SHAPE_EXAMPLES}.items():
         spec = BuildingSpec.model_validate(data)
         suffix = "_massing" if args.massing_only else ""
         res = runner.render(spec, views=["front", "three_quarter"], resolution=512,
