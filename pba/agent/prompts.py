@@ -28,6 +28,8 @@ centre; width is its size in x, depth its size in y.
   front or back), polygon (sides; a flat side faces the front: octagonal towers, hexagonal pavilions),
   circle (rotunda, round corner tower), courtyard (wings round an open court; court = its share of the
   shorter side). A circle has no straight front, so its door and shop windows go on another mass.
+  Choose the kind from what the image shows (look at the three-quarter view: a front view cannot tell a
+  round or cut corner from a square one); a search then measures the corner size, sides and court.
 - More roofs: dome (profile round, onion or pointed) and spire (a tall cone or pyramid, e.g. on a church
   or corner tower), for circles, polygons, rounded or chamfered shapes, or a roughly square rectangle.
   Shaped masses take flat, hip, dome or spire roofs (no gable or mansard); a hip on a regular polygon is

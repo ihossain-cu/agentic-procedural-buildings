@@ -616,6 +616,27 @@ def feature_set_ext(s: BuildingSpec) -> dict[str, bool]:
     return f
 
 
+FEATURES_SHAPE = ("shaped_footprint", "dome", "spire", "portico", "colonnade", "shaped_bays", "oriel")
+
+
+def shape_kinds(s: BuildingSpec) -> list[str]:
+    """Each mass's footprint kind, sorted (rect for masses without a shape)."""
+    return sorted((m.shape.kind if m.shape else "rect") for m in s.masses)
+
+
+def feature_set_shape(s: BuildingSpec) -> dict[str, bool]:
+    """Version 12 details, reported apart from FEATURES and FEATURES_EXT so older numbers stay comparable."""
+    return {
+        "shaped_footprint": any(m.is_shaped() for m in s.masses),
+        "dome": any(m.roof.type == RoofType.dome for m in s.masses),
+        "spire": any(m.roof.type == RoofType.spire for m in s.masses),
+        "portico": any(d.portico is not None for d in s.details),
+        "colonnade": any(d.colonnade is not None for d in s.details),
+        "shaped_bays": any(d.bay_windows and d.bay_shape not in (None, "angled") for d in s.details),
+        "oriel": any(d.bay_windows and d.bay_start_floor for d in s.details),
+    }
+
+
 def feature_set(s: BuildingSpec) -> dict[str, bool]:
     f = {k: False for k in FEATURES}
     for d in s.details:
@@ -648,6 +669,9 @@ def param_report(pred: BuildingSpec, truth: BuildingSpec) -> dict:
         "feature_accuracy": sum(fp[k] == ft[k] for k in FEATURES) / len(FEATURES),
         "building_type_correct": pred.building_type == truth.building_type,
         "type_feature_accuracy": sum(ep[k] == et[k] for k in FEATURES_EXT) / len(FEATURES_EXT),
+        "shape_kinds_correct": shape_kinds(pred) == shape_kinds(truth),
+        "shape_feature_accuracy": sum(feature_set_shape(pred)[k] == feature_set_shape(truth)[k] for k in FEATURES_SHAPE)
+        / len(FEATURES_SHAPE),
         "aspect_ratio_rel_error": abs(pred.total_height / pred.total_width - truth.total_height / truth.total_width)
         / (truth.total_height / truth.total_width),
     }
@@ -746,9 +770,13 @@ def _rand_details(rng: random.Random, m: dict, gfh: float, fh: float, door: bool
 def sample_spec(rng: random.Random, kind: str | None = None) -> BuildingSpec:
     """Draw a random valid composite building (rejection sampling). Used for eval targets.
 
-    kind is one of LAYOUTS, or one of the building types in pba.typologies.TYPOLOGIES. A random kind
+    kind is one of LAYOUTS, one of the building types in pba.typologies.TYPOLOGIES, or one of the shaped
+    kinds in pba.shaped.SHAPED_LAYOUTS. A random kind
     is always drawn from LAYOUTS, so older seeds give the same buildings."""
     if kind is not None and kind not in LAYOUTS:
+        from .shaped import SHAPED_LAYOUTS, sample_shaped
+        if kind in SHAPED_LAYOUTS:
+            return sample_shaped(rng, kind)
         from .typologies import TYPOLOGIES, sample_typology
         if kind not in TYPOLOGIES:
             raise ValueError(f"unknown kind {kind!r}: use one of {LAYOUTS + TYPOLOGIES}")
