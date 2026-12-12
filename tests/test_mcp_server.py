@@ -25,8 +25,9 @@ def test_tools_are_listed_with_annotations(runner):
     tools = run(body, runner)
     assert set(tools) == {"get_building_schema", "validate_building", "render_building",
                           "compare_to_target", "diagnose_difference", "count_windows", "score_variants",
-                          "export_blend"}
+                          "fit_palette", "export_blend"}
     assert tools["export_blend"].destructive_hint is True
+    assert tools["fit_palette"].destructive_hint is False and tools["fit_palette"].read_only_hint is False
     assert tools["get_building_schema"].read_only_hint is True
 
 

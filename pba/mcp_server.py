@@ -28,12 +28,14 @@ import re
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
+import numpy as np
 from PIL import Image
 from mcp.types import ToolAnnotations
 
 from .blender_runner import VIEWS, BlenderError, BlenderRunner, render_many
 from .camera import roof_region_mask
-from .measure import describe_layout, detail_error, diagnose, layout_distance, region_compare, window_layout
+from .measure import (colour_offset, describe_layout, detail_error, diagnose, layout_distance, material_pixels,
+                      region_compare, window_layout)
 from .metrics import compare_images
 from .spec import BuildingSpec, validate_spec
 
@@ -142,7 +144,7 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
     def score_variants(specs: list[dict], target_images: dict[str, str], massing_only: bool = False,
                        resolution: int = 512, count_windows: bool = False,
-                       roof_region_mass: int | None = None) -> dict:
+                       roof_region_mass: int | list[int] | None = None) -> dict:
         """Render each candidate spec and score it against the target images (keys: 'front', 'three_quarter').
 
         Per candidate: mean silhouette IoU, mean detail_error (blurred colour difference, lower is better),
@@ -151,7 +153,8 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
         rows detected in its front view and their distance to the target's (0 = same layout; counts
         and window positions both count, so a partly hidden facade still has a measurable distance).
         With roof_region_mass=i, each result also carries roof_iou and roof_detail_error: the same two
-        measures inside the region where mass i's roof can appear (used to compare roof types).
+        measures inside the region where mass i's roof can appear (used to compare roof types). A list of
+        mass indices scores inside the union of their regions (a wing, its mirror twin and the body it joins).
         At most 40 candidates per call."""
         if not specs or len(specs) > 40:
             return {"ok": False, "errors": ["give between 1 and 40 specs"]}
@@ -191,12 +194,16 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
                               "detail_error": mean("detail_error"), "renders": res.renders, "per_view": per}
                 if roof_region_mass is not None:
                     shown = parsed.massing_only() if massing_only else parsed
-                    if not 0 <= roof_region_mass < len(shown.masses):
-                        results[k] = {"ok": False, "errors": [f"roof_region_mass {roof_region_mass} is not a mass index"]}
+                    idx = [roof_region_mass] if isinstance(roof_region_mass, int) else list(roof_region_mass)
+                    bad = [i for i in idx if not 0 <= i < len(shown.masses)]
+                    if bad or not idx:
+                        results[k] = {"ok": False, "errors": [f"roof_region_mass {bad or idx} is not a mass index"]}
                         continue
-                    reg = [region_compare(res.renders[v], t,
-                                          roof_region_mask(shown, roof_region_mass, v, _width(res.renders[v])))
-                           for v, t in targets.items()]
+
+                    def region(v: str):
+                        w = _width(res.renders[v])
+                        return np.logical_or.reduce([roof_region_mask(shown, i, v, w) for i in idx])
+                    reg = [region_compare(res.renders[v], t, region(v)) for v, t in targets.items()]
                     results[k]["roof_iou"] = round(sum(r["iou"] for r in reg) / len(reg), 5)
                     results[k]["roof_detail_error"] = round(sum(r["detail_error"] for r in reg) / len(reg), 5)
                 if count_windows and "front" in targets:
@@ -204,6 +211,86 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
                     results[k]["window_signature"] = lay["signature"]
                     results[k]["window_distance"] = layout_distance(lay, target_layout)
         return {"ok": True, "results": results}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    def fit_palette(spec: dict, target_images: dict[str, str], materials: list[str] | None = None,
+                    resolution: int = 512) -> dict:
+        """Measure the wall and roof colours of the target and return the palette that renders closest to it.
+
+        For each material, the massing is rendered once more with that material's colour swapped, so the
+        pixels that change are exactly where the material shows. The median colour difference between
+        target and render there gives a direction; the step along it is found by rendering a ladder of
+        steps (the renderer's lighting is not known exactly) and keeping the lowest detail_error. Renders
+        the massing only (details off). Returns the fitted palette, the measured offsets, the pixels each
+        was measured on and detail_error before and after."""
+        parsed, errors = validate_spec(spec)
+        if parsed is None:
+            return {"ok": False, "errors": errors}
+        targets = {}
+        for view, path in target_images.items():
+            t = readable(path)
+            if view not in VIEWS or t is None:
+                return {"ok": False, "errors": [f"bad target for view {view!r}"]}
+            targets[view] = t
+        if not targets:
+            return {"ok": False, "errors": ["give at least one target image"]}
+        mats = materials or ["wall", "roof"]
+        if any(m not in ("wall", "roof", "trim") for m in mats):
+            return {"ok": False, "errors": ["materials may only be wall, roof and trim"]}
+        base = parsed.massing_only()
+        pal = base.palette.model_dump()
+
+        def hexc(c) -> str:
+            return "#" + "".join(f"{int(round(min(max(v, 0), 255))):02x}" for v in c)
+
+        def rgb(h: str) -> np.ndarray:
+            return np.array([int(h[k:k + 2], 16) for k in (1, 3, 5)], float)
+
+        def with_palette(p: dict) -> BuildingSpec:
+            return base.model_copy(update={"palette": base.palette.model_copy(update=p)})
+
+        def render(specs: list[BuildingSpec]) -> list:
+            many = getattr(runner, "render_many", None)
+            out = (many(specs, views=list(targets), resolution=resolution) if many else
+                   render_many(runner, specs, views=list(targets), resolution=resolution))
+            bad = [r for r in out if isinstance(r, Exception)]
+            if bad:
+                raise BlenderError(str(bad[0]))
+            return out
+
+        swapped = [with_palette({m: "#000000" if rgb(pal[m]).mean() > 127 else "#ffffff"}) for m in mats]
+        try:
+            rendered = render([base] + swapped)
+        except BlenderError as exc:
+            return {"ok": False, "errors": [str(exc)]}
+        r0 = rendered[0]
+        offsets, pixels = {}, {}
+        for m, rm in zip(mats, rendered[1:]):
+            tot, n = np.zeros(3), 0
+            for v, t in targets.items():
+                mask = material_pixels(r0.renders[v], rm.renders[v], t)
+                off, k = colour_offset(r0.renders[v], t, mask)
+                tot, n = tot + off * k, n + k
+            pixels[m] = n
+            if n >= 200:   # too few pixels to measure: leave that colour alone
+                offsets[m] = tot / n
+        de0 = sum(detail_error(r0.renders[v], t) for v, t in targets.items()) / len(targets)
+        if not offsets:
+            return {"ok": True, "palette": pal, "changed": False, "pixels": pixels, "offsets": {},
+                    "detail_error_before": round(de0, 5), "detail_error_after": round(de0, 5)}
+        steps = (1.0, 1.5, 2.0, 2.5, 3.0, 3.5)
+        cands = [{m: hexc(rgb(pal[m]) + s * off) for m, off in offsets.items()} for s in steps]
+        try:
+            rendered = render([with_palette(c) for c in cands])
+        except BlenderError as exc:
+            return {"ok": False, "errors": [str(exc)]}
+        des = [sum(detail_error(r.renders[v], t) for v, t in targets.items()) / len(targets) for r in rendered]
+        k = int(np.argmin(des))
+        changed = des[k] < de0
+        return {"ok": True, "palette": {**pal, **cands[k]} if changed else pal, "changed": bool(changed),
+                "step": steps[k] if changed else 0.0, "pixels": pixels,
+                "offsets": {m: [round(float(x), 1) for x in off] for m, off in offsets.items()},
+                "detail_error_before": round(de0, 5), "detail_error_after": round(min(des[k], de0), 5)}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False))
     def export_blend(spec: dict, name: str) -> dict:
