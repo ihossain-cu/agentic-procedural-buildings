@@ -2,6 +2,7 @@
 measure.wall_directions, search.cue_masses / cue_shapes, the MCP tool, the planner's notes and the
 outline search starting from a rectangle."""
 
+import copy
 import random
 
 import numpy as np
@@ -189,3 +190,48 @@ def test_rectangles_are_searched_as_before(mesh_runner):
     off = run_node(mesh_runner, "roof_search", state, cue_shape_search=False, wall_cues=False)
     assert on["search_renders"] == off["search_renders"]
     assert on.get("spec") == off.get("spec")
+
+
+def test_a_junction_between_masses_is_not_a_wall(tmp_path):
+    """Where a round tower meets a hall the edge points away from the camera (about -12 degrees); the
+    version 13 LLM run read it as a curve on the hall. Such short runs outside 0-90 are dropped."""
+    for seed in range(3):
+        truth = sample_shaped(random.Random(seed), "corner_tower")
+        for st in wall_directions(three_quarter(truth, tmp_path))["stretches"]:
+            assert all(-5 <= w["angle"] <= 95 for w in st["walls"]) or st["reading"] == "curve", st
+
+
+def test_chamfered_masses_may_become_the_measured_polygon():
+    truth = sample_shaped(random.Random(0), "pavilion")
+    spec = with_blank_details(layout_of(truth.model_dump(mode="json")))
+    i = 0
+    spec["masses"][i]["shape"] = {"kind": "chamfered", "corner": 0.2, "corners": "all", "sides": 8, "court": 0.5}
+    spec["masses"][i]["roof"] = {"type": "flat", "height": 0.0, "ridge_axis": "x", "parapet_height": 0.6, "profile": None}
+    spec = validate_spec(spec)[0].model_dump(mode="json")
+    labels = [lb for lb, _ in shape_candidates(spec, i, sides=[8])]
+    assert any("polygon, 8 sides" in lb for lb in labels)
+    assert not any("polygon" in lb for lb in shape_candidates(spec, i))          # no measurement, no polygon
+    long = copy.deepcopy(spec)
+    long["masses"][i]["width"] = long["masses"][i]["depth"] * 2
+    long = validate_spec(long)[0]
+    if long is not None:
+        assert not any("polygon" in lb for lb, _ in shape_candidates(long.model_dump(mode="json"), i, sides=[8]))
+
+
+def test_critic_cannot_reshape_an_unmeasured_rectangle(tmp_path):
+    from pba.agent.nodes import _keep_measured_kinds
+    truth = sample_shaped(random.Random(0), "corner_tower")
+    cues = wall_directions(three_quarter(truth, tmp_path))
+    state = {"target_outline": {"summary": "", "stretches": cues["stretches"]}}
+    good = with_blank_details(layout_of(truth.model_dump(mode="json")))       # hall rect, tower circle
+    hall = next(i for i, m in enumerate(good["masses"]) if not m.get("shape") or m["shape"]["kind"] == "rect")
+    bad = copy.deepcopy(good)
+    bad["masses"][hall]["shape"] = {"kind": "rounded", "corner": 0.3, "corners": "front", "sides": 8, "court": 0.5}
+    if bad["masses"][hall]["roof"]["type"] in ("gable", "mansard"):
+        bad["masses"][hall]["roof"]["type"] = "hip"
+    bad = validate_spec(bad)[0].model_dump(mode="json")
+    out, kept = _keep_measured_kinds(state, good, bad)
+    assert kept and (out["masses"][hall].get("shape") or {}).get("kind", "rect") == "rect"
+    same, none = _keep_measured_kinds(state, good, good)
+    assert none == [] and same == good
+    assert _keep_measured_kinds({}, good, bad) == (bad, [])
