@@ -57,6 +57,8 @@ from .prompts import (
 )
 from .search import (
     combine,
+    cue_masses,
+    cue_shapes,
     feature_candidates,
     flat_roofs,
     footprint_candidates,
@@ -115,6 +117,10 @@ class AgentSettings:
     shape_kind_search: bool = False  # ...and also try the neighbouring kinds (chamfered <-> rounded, polygon
                                      # <-> circle, a plain rectangle); off: offline it replaced correct kinds
     shape_min_gain: float = 0.002    # silhouette IoU gain needed to change an outline
+    wall_cues: bool = True           # measure wall directions on the three-quarter views (measure.wall_directions)
+                                     # and give them to the massing planner and critic
+    cue_shape_search: bool = True    # outline search: offer shapes to a RECTANGULAR mass where the target's
+                                     # measured walls are not square to the front (only there)
     roof_colour_weight: float = 4.0  # roof search score = IoU - weight x detail_error (0 = IoU only)
     roof_score: str = "region"       # "region": score each roof where it can appear; "whole": the whole image
     max_repairs: int = 3
@@ -229,6 +235,9 @@ def _goal_blocks(state: dict) -> list[dict]:
             "Automatic window detection on the target's front view (trust these counts over your own "
             "visual count; x and z are fractions of the building outline, z = 0 at the ground):\n"
             + tw["summary"])})
+    to = state.get("target_outline")
+    if to:
+        blocks.append({"type": "text", "text": "Measured on the target's three-quarter view. " + to["summary"]})
     return blocks
 
 
@@ -252,7 +261,30 @@ def _diagnosis_blocks(record: dict) -> list[dict]:
     if record.get("windows"):
         blocks.append({"type": "text", "text": "Window detection on your render's front view:\n"
                        + record["windows"]["summary"]})
+    if record.get("outline"):
+        blocks.append({"type": "text", "text": "Measured on your render's three-quarter view. "
+                       + record["outline"]["summary"]})
     return blocks
+
+
+def _outline_nudge(state: dict, spec: dict) -> str | None:
+    """A note for the massing critic when the target's measured walls are not square to the front where
+    the current massing has a rectangle (search.cue_masses)."""
+    to = state.get("target_outline")
+    if not to or not to.get("stretches"):
+        return None
+    try:
+        hits = cue_masses(spec, to["stretches"])
+    except Exception:   # an invalid spec has no projection; the critic gets the plain measurement
+        return None
+    if not hits:
+        return None
+    names = ", ".join(f"mass {i} ({spec['masses'][i]['name']}): {', '.join(s['reading'] for s in st)}"
+                      for i, st in sorted(hits.items()))
+    return ("The target's base has walls that are not square to the front where your massing has a plain "
+            f"rectangle: {names}. A rectangle cannot match them by resizing. Give that mass a shape "
+            "(cut -> chamfered, or a polygon; facets -> polygon; curve -> circle or rounded), unless the "
+            "angled walls belong to another mass you have not drawn yet.")
 
 
 # --------------------------------------------------------------------- nodes
@@ -266,16 +298,24 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
             tw = await tools.call("count_windows", {"image_path": front})
             if tw.get("ok"):
                 update["target_windows"] = {"summary": tw["summary"], "signature": tw["signature"]}
+        tq = (state.get("target_images") or {}).get("three_quarter")
+        if tq and settings.wall_cues:
+            wd = await tools.call("wall_directions", {"image_path": tq})
+            if wd.get("ok"):
+                update["target_outline"] = {"summary": wd["summary"], "stretches": wd["stretches"]}
         s = {**state, **update}
         content = _goal_blocks(s) + [{"type": "text", "text": (
             "Propose the building's massing. Use the window rows to count storeys: each mass's storeys "
-            "equal the number of window rows in its x-range (ignore rows flagged as dormers).")}]
+            "equal the number of window rows in its x-range (ignore rows flagged as dormers). Before you "
+            "choose each mass's shape, fill outline_check: look at its corners in the three-quarter view "
+            "and at the measured wall directions.")}]
         messages = [{"role": "system", "content": MASSING_PLANNER_SYSTEM}, {"role": "user", "content": content}]
         parsed, spec, repairs = await structured_with_repair(
             llm, messages, MassingPlan, lambda p: with_blank_details(p.building.model_dump(mode="json")),
             settings.max_repairs)
         return {**update, "stage": "massing", "spec": spec, "iteration": 0, "repairs": repairs,
-                "notes": [f"massing planner: {parsed.rationale}"]}
+                "notes": [f"massing planner: {parsed.rationale}"]
+                + ([f"massing planner outline check: {' | '.join(parsed.outline_check)}"] if parsed.outline_check else [])}
 
     async def renderer(state: dict) -> dict:
         stage = state["stage"]
@@ -294,6 +334,12 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                 raise RuntimeError(f"diagnose_difference failed: {m.get('errors')}")
             metrics[view] = {k: m[k] for k in ("iou", "ssim", "score")}
             diagnosis[view] = {"overlay": m["overlay"], "notes": m["notes"]}
+        outline = None
+        if (stage == "massing" and settings.wall_cues and "three_quarter" in targets
+                and "three_quarter" in out["renders"]):
+            wd = await tools.call("wall_directions", {"image_path": out["renders"]["three_quarter"]})
+            if wd.get("ok"):
+                outline = {"summary": wd["summary"], "stretches": wd["stretches"]}
         windows = None
         if stage == "details" and targets and "front" in out["renders"]:
             w = await tools.call("count_windows", {"image_path": out["renders"]["front"]})
@@ -305,7 +351,7 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
         record = {
             "stage": stage, "iteration": state["iteration"], "spec": state["spec"],
             "renders": out["renders"], "metrics": metrics, "diagnosis": diagnosis, "windows": windows,
-            "score": score, "changed": diff_specs(prev[-1]["spec"] if prev else None, state["spec"]),
+            "outline": outline, "score": score, "changed": diff_specs(prev[-1]["spec"] if prev else None, state["spec"]),
         }
         best_key = "best_massing" if stage == "massing" else "best"
         best = state.get(best_key)
@@ -329,6 +375,9 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                 f"Silhouette IoU per view: { {v: m['iou'] for v, m in last['metrics'].items()} or 'no target image'}\n"
                 f"Previous massing iterations:\n{history_summary(state['history'], 'massing')}\n\n"
                 "Compare the massing with the goal and return the revised building.")})
+            nudge = _outline_nudge(state, last["spec"])
+            if nudge:
+                content.append({"type": "text", "text": nudge})
             prev = [h for h in state["history"] if h["stage"] == "massing"][:-1]
             if (prev and last["score"] is not None and prev[-1]["score"] is not None
                     and last["score"] - prev[-1]["score"] < 0.01 and last["score"] < settings.massing_accept_iou):
@@ -601,15 +650,45 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
         # silhouettes WITH the roofs just found: with flat roofs the outline was bent to imitate the roof
         # (a circle under a dome became a pentagon). Masses without a shape are skipped, so other
         # buildings are searched as before.
-        if settings.shape_search and any((m.get("shape") or {}).get("kind", "rect") != "rect" for m in work["masses"]):
+        # Version 13: a mass the planner left as a rectangle is offered shapes only where the target's
+        # measured walls are not square to the front (search.cue_masses / cue_shapes), so buildings whose
+        # base is all square are searched exactly as before.
+        # The measured angles also give the side counts a polygon can have, so only those are tried, and
+        # where they contradict the planner's kind (a circle with straight walls, a polygon that curves)
+        # the neighbouring kinds are tried too, as shape_kind_search does for every mass.
+        hinted: dict[int, list[dict]] = {}
+        sides: dict[int, list[int]] = {}
+        conflicted: set[int] = set()
+        if settings.shape_search and settings.cue_shape_search and "three_quarter" in targets:
+            to = state.get("target_outline")
+            if to is None:
+                wd = await tools.call("wall_directions", {"image_path": targets["three_quarter"]})
+                to = {"stretches": wd.get("stretches") or []} if wd.get("ok") else {"stretches": []}
+            if to["stretches"]:
+                hinted = cue_masses(work, to["stretches"])
+                for i, sts in cue_masses(work, to["stretches"], rect_only=False).items():
+                    fit = sorted({n for st in sts for n in st.get("sides") or []})
+                    if fit:
+                        sides[i] = fit
+                    # the planner's kind contradicts the measured walls (straight vs curved):
+                    # let the outline search try the neighbouring kind for this mass
+                    kind = (work["masses"][i].get("shape") or {}).get("kind", "rect")
+                    readings = {st["reading"] for st in sts}
+                    if (kind in ("circle", "rounded") and "curve" not in readings
+                            or kind in ("chamfered", "polygon") and readings == {"curve"}):
+                        conflicted.add(i)
+        if settings.shape_search and (hinted or any((m.get("shape") or {}).get("kind", "rect") != "rect"
+                                                    for m in work["masses"])):
             bare = strip_attachments(work)
             r0 = (await _score_all([bare], targets, massing_only=True))[0]
             tried += 1
             if r0.get("ok"):
                 cur = r0["iou"]
                 for i in range(len(bare["masses"])):
-                    for _ in range(3):
-                        sc_ = shape_candidates(bare, i, kinds=settings.shape_kind_search)
+                    for _ in range(4 if i in hinted else 3):
+                        sc_ = (shape_candidates(bare, i, kinds=settings.shape_kind_search or i in conflicted,
+                                                sides=sides.get(i))
+                               or cue_shapes(bare, i, hinted.get(i, [])))
                         if not sc_:
                             break
                         res = await _score_all([c for _, c in sc_], targets, massing_only=True)
@@ -623,6 +702,26 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                         notes.append(f"shape search: {label} (silhouette IoU {cur:.3f} -> {sc:.3f})")
                         bare, cur, changes = c, sc, changes + 1
                 work = {**work, "masses": bare["masses"]}
+                # A mass that was a rectangle during the roof sweeps could not be offered a dome or a
+                # spire there (rectangles get the old candidates), so its roof type is searched again.
+                for i in [i for i in hinted if (bare["masses"][i].get("shape") or {}).get("kind", "rect") != "rect"]:
+                    b_i = _without_attachments(work, i)
+                    m_i = b_i["masses"][i]
+                    low = min(0.8 * min(m_i["width"], m_i["depth"]), 10.0)
+                    # a spire lower than its base is wide looks like a hip: offline it replaced true hips
+                    cands = [("current roof", b_i)] + [
+                        (label, c) for label, c in roof_type_candidates(b_i, i)
+                        if c["masses"][i]["roof"]["type"] != "spire" or c["masses"][i]["roof"]["height"] >= low - 0.01]
+                    res = await _score_all([c for _, c in cands], targets, **kw(i))
+                    tried += len(cands)
+                    scored = [(rs(r), label, c) for (label, c), r in zip(cands, res) if r.get("ok")]
+                    if not scored or scored[0][1] != "current roof":
+                        continue
+                    sc, label, c = max(scored, key=lambda t: t[0])
+                    if label != "current roof" and sc > scored[0][0] + 0.002:
+                        notes.append(f"roof search: {label} after its new outline "
+                                     f"(roof score {scored[0][0]:.3f} -> {sc:.3f})")
+                        work, changes = c, changes + 1
         update = {"search_renders": state.get("search_renders", 0) + tried,
                   "search_changes": state.get("search_changes", 0) + changes,
                   "notes": notes or [f"roof search: tried {tried} alternatives, kept the critic's roofs"]}

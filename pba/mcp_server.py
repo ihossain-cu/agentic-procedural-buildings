@@ -13,6 +13,7 @@ render_building       sandboxed   build + render into <workspace>/runs/<id>/ (op
 compare_to_target     read-only   IoU / SSIM between a render and a target image
 diagnose_difference   sandboxed   scores + overlay image + where the silhouettes differ
 count_windows         read-only   detect facade windows in a front view: rows, columns, counts
+wall_directions       read-only   directions of the walls along the base in the three-quarter view
 score_variants        sandboxed   render several candidate specs and score each against the targets
 export_blend          writes      save a .blend into <workspace>/exports/ (agent asks a human first)
 
@@ -34,8 +35,8 @@ from mcp.types import ToolAnnotations
 
 from .blender_runner import VIEWS, BlenderError, BlenderRunner, render_many
 from .camera import roof_region_mask
-from .measure import (colour_offset, describe_layout, detail_error, diagnose, layout_distance, material_pixels,
-                      region_compare, window_layout)
+from .measure import (colour_offset, describe_layout, describe_wall_directions, detail_error, diagnose,
+                      layout_distance, material_pixels, region_compare, wall_directions, window_layout)
 from .metrics import compare_images
 from .spec import BuildingSpec, validate_spec
 
@@ -140,6 +141,19 @@ def create_server(runner: BlenderRunner, extra_read_roots: list[Path] | None = N
             return {"ok": False, "errors": ["image must be an existing file inside the allowed folders"]}
         layout = window_layout(p)
         return {"ok": True, "summary": describe_layout(layout), **layout}
+
+    @server.tool(name="wall_directions", annotations=ToolAnnotations(readOnlyHint=True))
+    def wall_directions_tool(image_path: str, view: str = "three_quarter") -> dict:
+        """Measure the direction of every wall along the building's base in a THREE-QUARTER view.
+
+        0 degrees = parallel to the front, 90 = a side wall. A rectangle shows only 0 and 90; stretches of
+        wall at other angles are read as a cut corner, a polygon (with the side counts that fit) or a curve.
+        x positions are normalised to the building's outline, as in count_windows."""
+        p = readable(image_path)
+        if p is None:
+            return {"ok": False, "errors": ["image must be an existing file inside the allowed folders"]}
+        cues = wall_directions(p, view)
+        return {"ok": True, "summary": describe_wall_directions(cues), **cues}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
     def score_variants(specs: list[dict], target_images: dict[str, str], massing_only: bool = False,

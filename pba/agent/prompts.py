@@ -28,8 +28,16 @@ centre; width is its size in x, depth its size in y.
   front or back), polygon (sides; a flat side faces the front: octagonal towers, hexagonal pavilions),
   circle (rotunda, round corner tower), courtyard (wings round an open court; court = its share of the
   shorter side). A circle has no straight front, so its door and shop windows go on another mass.
-  Choose the kind from what the image shows (look at the three-quarter view: a front view cannot tell a
-  round or cut corner from a square one); a search then measures the corner size, sides and court.
+  Choose the kind from what the image shows; a search then measures the corner size, sides and court.
+  A front view cannot tell a round or cut corner from a square one, so read the shape in the three-quarter
+  view, where a rectangle shows exactly two walls at each visible corner (the front and the right side)
+  meeting at one vertical edge. A third, narrower wall between them is a cut (chamfered) corner. Several
+  narrow walls turning in steps are a polygon (a tower showing three faces is a hexagon or octagon, not a
+  square). A base that curves with shading that changes gradually is a circle or a rounded corner. A
+  courtyard's outline is a rectangle, but its roof shows a band of wall (the court's far side) with roof
+  behind it. Do not explain a cut corner or a curve with an extra wing: it changes the window spacing
+  too. When "measured wall directions" are given, trust them over your impression: walls at angles other
+  than 0 and 90 degrees cannot belong to a rectangle.
 - More roofs: dome (profile round, onion or pointed) and spire (a tall cone or pyramid, e.g. on a church
   or corner tower), for circles, polygons, rounded or chamfered shapes, or a roughly square rectangle.
   Shaped masses take flat, hip, dome or spire roofs (no gable or mansard); a hip on a regular polygon is
@@ -83,7 +91,8 @@ switched off. When there is a target image you also get a silhouette overlay (re
 blue = your building only) with measured differences per vertical strip, and window rows detected on
 the target (each mass's storeys = its number of window rows). Use them: find which mass causes each red
 or blue area and fix its size, position, storeys or roof. Fix the form only:
-missing or extra masses, footprint proportions and positions, storey counts, stacking and roof types.
+missing or extra masses, footprint proportions and positions, footprint shapes (shape.kind: compare the
+measured wall directions of the target and your render), storey counts, stacking and roof types.
 Change only what you have evidence for. If the massing already matches, set matches_goal to true and
 return the building unchanged."""
 
@@ -110,6 +119,10 @@ unchanged."""
 
 class MassingPlan(BaseModel):
     rationale: str = Field(description="Brief reasoning: the volumes you see or infer, their storeys and roofs.")
+    outline_check: list[str] = Field(default_factory=list, description=(
+        "One line per mass, in order, written BEFORE choosing its shape: the walls you see at its visible "
+        "corners in the three-quarter view (two square walls, a third cut face, several faces, a curve, a "
+        "band of wall inside the roof), whether the measured wall directions agree, and the shape kind chosen."))
     building: MassingFields
 
 

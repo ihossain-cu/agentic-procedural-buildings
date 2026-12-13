@@ -38,6 +38,7 @@ class BuildState(TypedDict, total=False):
     history: Annotated[list[dict], operator.add]
     notes: Annotated[list[str], operator.add]
     target_windows: dict
+    target_outline: dict
     best_massing: dict
     best: dict
     repairs: int
