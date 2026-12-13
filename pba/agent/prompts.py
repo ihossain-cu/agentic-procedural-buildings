@@ -93,7 +93,9 @@ the target (each mass's storeys = its number of window rows). Use them: find whi
 or blue area and fix its size, position, storeys or roof. Fix the form only:
 missing or extra masses, footprint proportions and positions, footprint shapes (shape.kind: compare the
 measured wall directions of the target and your render), storey counts, stacking and roof types.
-Change only what you have evidence for. If the massing already matches, set matches_goal to true and
+Change only what you have evidence for: change a mass's shape kind only where the measured wall directions
+put angled or curved walls on it (or none on a shaped mass); a mass the planner drew as a rectangle next to a
+round tower stays a rectangle. If the massing already matches, set matches_goal to true and
 return the building unchanged."""
 
 DETAIL_PLANNER_SYSTEM = CONVENTIONS + """

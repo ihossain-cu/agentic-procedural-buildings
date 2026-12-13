@@ -37,6 +37,8 @@ failing the run. The massing planner has no earlier spec, so it still raises Spe
 
 from __future__ import annotations
 
+import copy
+
 import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -267,6 +269,44 @@ def _diagnosis_blocks(record: dict) -> list[dict]:
     return blocks
 
 
+def _kinds_by_name(spec: dict) -> dict[str, str]:
+    return {m["name"]: (m.get("shape") or {}).get("kind", "rect") for m in spec["masses"]}
+
+
+def _keep_measured_kinds(state: dict, old: dict, new: dict) -> tuple[dict, list[str]]:
+    """Undo a critic's change of a ground mass's footprint kind (matched by name) that the measured wall
+    directions do not support: a rectangle given a shape where no angled wall falls on it, or a shape
+    made a rectangle where one does. In the version 13 LLM run the critic rounded a correct
+    rectangular porch and hall. Without a three-quarter measurement nothing is changed."""
+    to = state.get("target_outline")
+    if not to:
+        return new, []
+    try:
+        on = cue_masses(new, to.get("stretches") or [], rect_only=False)
+    except Exception:
+        return new, []
+    before = {m["name"]: m for m in old["masses"]}
+    out, kept = copy.deepcopy(new), []
+    for i, m in enumerate(out["masses"]):
+        prev = before.get(m["name"])
+        if prev is None or m.get("on_top_of") is not None:
+            continue
+        k_old = (prev.get("shape") or {}).get("kind", "rect")
+        k_new = (m.get("shape") or {}).get("kind", "rect")
+        if k_old == k_new or "courtyard" in (k_old, k_new):
+            continue
+        measured = i in on
+        if (k_old == "rect" and not measured) or (k_new == "rect" and measured):
+            trial = copy.deepcopy(out)
+            trial["masses"][i]["shape"] = copy.deepcopy(prev.get("shape"))
+            trial["masses"][i]["roof"] = copy.deepcopy(prev["roof"])
+            parsed, _ = validate_spec(trial)
+            if parsed is not None:
+                out = parsed.model_dump(mode="json")
+                kept.append(f"mass {i} ({m['name']}) as {k_old}, not {k_new}")
+    return out, kept
+
+
 def _outline_nudge(state: dict, spec: dict) -> str | None:
     """A note for the massing critic when the target's measured walls are not square to the front where
     the current massing has a rectangle (search.cue_masses)."""
@@ -409,6 +449,9 @@ def make_nodes(llm: StructuredLLM, tools: McpTools, settings: AgentSettings,
                           "overrules": state.get("overrules", 0) + overruled, "notes": notes}
                 if fell_back:
                     update["fallbacks"] = state.get("fallbacks", 0) + 1
+                spec, kept = _keep_measured_kinds(state, last["spec"], spec)
+                if kept:
+                    notes.append(f"massing critic {it}: kept the measured outline of " + "; ".join(kept))
                 if parsed.matches_goal or spec == last["spec"]:
                     stop = "critic judged the massing a match"
                 else:

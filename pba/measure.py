@@ -484,6 +484,11 @@ def wall_directions(image_path: str | Path, view: str = "three_quarter") -> dict
         j = k
         while j < cols.size and good[j] and not _square(ang[j]):
             j += 1
+        # a visible base edge runs between the front (0) and the right side (90); a short run that
+        # points outside that range is where two masses meet (a tower against a hall), not a wall
+        if j - k >= min_len and not (-5.0 <= float(np.median(ang[k:j])) <= 95.0) and j - k < 3 * min_len:
+            k = j
+            continue
         if j - k >= min_len:
             seg = _median_run(ang[k:j], max(3, min_len // 2) | 1)
             facets = [(a, n) for a, n in _facets(seg) if n >= max(4, min_len // 3)]
@@ -526,9 +531,14 @@ def describe_wall_directions(cues: dict) -> str:
         where = f"x {s['x'][0]:.2f}-{s['x'][1]:.2f}"
         walls = ", ".join(f"{w['angle']} deg" for w in s["walls"])
         if s["reading"] == "cut":
-            sides = f" (a polygon with {' or '.join(map(str, s['sides']))} sides fits too)" if s["sides"] else ""
-            lines.append(f"- {where}: one straight wall at {walls} between the front and the side: "
-                         f"a cut (chamfered) corner{sides}.")
+            if s["sides"]:
+                lines.append(f"- {where}: one straight wall at {walls} between the front and the side. On a mass "
+                             "about as deep as it is wide, where this wall is a large share of its width, it is a "
+                             f"side of a polygon with {' or '.join(map(str, s['sides']))} sides (a tower or "
+                             "pavilion); on a long block with a short angled wall, a cut (chamfered) corner.")
+            else:
+                lines.append(f"- {where}: one straight wall at {walls} between the front and the side: "
+                             "a cut (chamfered) corner.")
         elif s["reading"] == "facets":
             sides = (f"; these angles fit a polygon with {' or '.join(map(str, s['sides']))} sides"
                      if s["sides"] else "")

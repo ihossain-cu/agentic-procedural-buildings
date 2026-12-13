@@ -417,6 +417,10 @@ def shape_candidates(spec: dict, i: int, kinds: bool = False, sides: list[int] |
             for corners in ("all", "front"):
                 for c in CORNER_FRACTIONS:
                     opts.append((f"{k} {corners} corners {c}", {"kind": k, "corner": c, "corners": corners}))
+        # a measured angle that fits a polygon, on a roughly square mass: the planner may have read one
+        # side of a polygon as a cut corner (version 13 LLM run: a pavilion and a chapel tower)
+        if kind == "chamfered" and sides and abs(m["width"] - m["depth"]) <= 0.25 * max(m["width"], m["depth"]):
+            opts += [(f"polygon, {n} sides", {"kind": "polygon", "sides": n}) for n in sides]
     elif kind in ("polygon", "circle"):
         if kind == "polygon" or kinds:
             opts += [(f"polygon, {n} sides", {"kind": "polygon", "sides": n}) for n in (sides or POLYGON_SIDES)]
