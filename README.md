@@ -395,7 +395,22 @@ The thresholds were set on seed 0 and the Blender targets, and seed 1 was then r
 
 **Rectangular buildings are unchanged.** The wing-roof benchmark (`python -m eval.wing_roofs --scenario visible`, 36 L, T and U plans) gives 26 of 36 roof sets, L 10, T 8 and U 8, with 273 renders on average, the same as version 11. None of its buildings shows an angled wall, so no shape is offered.
 
-**Not yet measured with the LLM.** The LLM benchmark needs an API key and Blender. The quick benchmark and the 6 shaped Blender targets will be re-run on the machine that ran version 12, and the results added here.
+**LLM benchmark** (2026-12-13, `gpt-5.6-luna`, Blender 5.3.1 Workbench, one run per version). These are the same 6 shaped Blender targets and the 6-building quick run as in version 12. "13a" is the code above as first merged. "13b" adds three fixes found by reading the 13a run:
+
+| | 12 | 13a | 13b |
+|---|---|---|---|
+| Shaped: footprint kinds correct | 3/6 | 1/6 | **4/6** |
+| Shaped: roof types correct | 5/6 | 4/6 | 4/6 |
+| Shaped: shape feature accuracy (7 features) | 0.905 | 0.929 | 0.952 |
+| Shaped: massing IoU after the critic | 0.890 | 0.848 | 0.833 |
+| Quick: footprint kinds correct (all rectangles) | 6/6 | 6/6 | 6/6 |
+| Quick: roof types correct | 5/6 | 4/6 | **6/6** |
+| Quick: massing IoU after the critic | 0.896 | 0.928 | 0.920 |
+
+- **13a made things worse, and the planner's notes show why.** The planner used the measurement: it named the chamfered block's cut corner for the first time. But the massing critic rounded two rectangles the planner had drawn correctly, the rotunda's entrance block and the corner tower's hall. On the corner tower it was following a false "curve" at -12 degrees where the round tower meets the hall. The planner also called the pavilion and the chapel tower chamfered, because the text read a single angled wall as "a cut corner (a polygon fits too)".
+- **The 13b fixes:** (1) short stretches pointing outside 0–90 degrees are dropped, because they are junctions between masses, not walls. (2) On a roughly square mass, a single angled wall is described as a polygon side, and the outline search may turn a roughly square chamfered mass into the polygon that fits. (3) The critic may not change a footprint kind against the measurement. A code guard (`nodes._keep_measured_kinds`) undoes such a change, and it did so once, on the corner tower's hall. Offline, the four `eval.shaped` scenarios give exactly the numbers in the table above, before and after these fixes.
+- **In 13b, the planner names the rotunda, the pavilion (8 sides), the chapel tower (6 sides) and the corner tower right**, and every mass in the quick run is a rectangle. Two kinds are still wrong. The courtyard block is drawn as a rectangle, as in version 12, and nothing measures courts. Fix (2) now pulls the other way on the chamfered block (21 × 19 m, so roughly square), which became an octagon. The rule cannot tell a large chamfer on a squarish block from an octagon. Two roofs are wrong: the rotunda's entrance block got a mansard, and the corner tower got a mansard hall and a hip on the tower.
+- **One run per version is a small sample.** The planner changes from run to run, and a one-building change is within that noise. The quick run's roofs (4/6 → 6/6) did not depend on any change aimed at them.
 
 **Limitations.** The measurement reads the base of the three-quarter view only. It does not see masses standing on another mass's roof, angled walls on the left of a building (they face away from the camera), or courtyards. It assumes the render camera, so on a photograph from another angle the directions are wrong. A real photo would need the camera estimated first, and its shadows and textures would make the silhouette edge noisier. Rounded corners and circles both read as curves, and the outline search tells them apart by silhouette, which fails on one corner tower.
 
@@ -476,7 +491,7 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 515 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 518 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 
@@ -499,7 +514,7 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 
 ## Limitations and next steps
 
-- Shaped footprints: courtyards cannot be measured (their outline is a rectangle) and depend on the planner seeing the court. Version 13 measures polygon sides and finds shapes the planner drew as rectangles offline. It has not yet been run with the LLM.
+- Shaped footprints: in one LLM run, 4 of 6 footprint kinds are right (version 12: 3 of 6). Courtyards cannot be measured, because their outline is a rectangle, so they depend on the planner seeing the court. A large chamfer on a squarish block and an octagon read the same.
 - U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics. Version 11 pairs the U wings and measures colours (offline: 25 → 26–28 of 36 roof sets correct from planner-style massings); the LLM benchmark has not been re-run since.
 - When a critic or the detail planner cannot produce a valid spec after 3 repairs, the run now keeps the last valid spec (the best massing, or the fixed massing with blank details for the render-and-test feature search to fill in) and carries on; `--no-fallback` restores the old behaviour. The massing planner has no earlier spec, so a failure there still stops the run. The results table above predates this change and has not been re-run.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.
