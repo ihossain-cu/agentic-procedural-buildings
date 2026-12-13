@@ -314,13 +314,98 @@ def _set_shape(i: int, shape: dict | None) -> Mutation:
     return f
 
 
-def shape_candidates(spec: dict, i: int, kinds: bool = False) -> list[tuple[str, dict]]:
+def cue_shapes(spec: dict, i: int, stretches: list[dict]) -> list[tuple[str, dict]]:
+    """Outlines to try on a RECTANGULAR mass where the measured wall directions (measure.wall_directions)
+    show walls that are not square to the front: a cut corner -> chamfered corners or a polygon with
+    the side counts that fit the angle; several straight walls -> those polygons and chamfered corners;
+    a curve -> rounded corners or a circle. Gable and mansard roofs, which shaped masses cannot take,
+    become hips of the same height. The proportions start at the defaults; shape_candidates then
+    measures them once the kind is set."""
+    m = spec["masses"][i]
+    if (m.get("shape") or {}).get("kind", "rect") != "rect" or not stretches:
+        return []
+    opts: list[tuple[str, dict]] = []
+
+    def add(label: str, shape: dict) -> None:
+        if all(label != o[0] for o in opts):
+            opts.append((label, shape))
+    for st in stretches:
+        sides = [n for n in st.get("sides") or [] if n in POLYGON_SIDES] or ([8] if st["reading"] == "facets" else [])
+        if st["reading"] in ("cut", "facets"):
+            for corners in ("front", "all"):
+                add(f"chamfered {corners} corners", {"kind": "chamfered", "corners": corners})
+            for n in sides:
+                add(f"polygon, {n} sides", {"kind": "polygon", "sides": n})
+        else:
+            for corners in ("front", "all"):
+                add(f"rounded {corners} corners", {"kind": "rounded", "corners": corners})
+            add("circle", {"kind": "circle"})
+    roof = None
+    if m["roof"]["type"] in ("gable", "mansard"):
+        roof = {"type": "hip"}
+    out = []
+    for label, shape in opts:
+        full = {"corner": 0.2, "corners": "all", "sides": 8, "court": 0.5, **shape}
+        muts = [_set_shape(i, full)] + ([_set_roof(i, roof)] if roof else [])
+        cand = _apply(spec, muts)
+        if cand is not None:
+            out.append((f"mass {i} ({m['name']}) shape -> {label} (measured walls)"
+                        + (" with a hip roof" if roof else ""), cand))
+    return out
+
+
+def cue_masses(spec: dict, stretches: list[dict], view: str = "three_quarter", res: int = 512,
+               rect_only: bool = True) -> dict[int, list[dict]]:
+    """Which rectangular ground mass each measured stretch of angled wall belongs to.
+
+    The masses' footprints are projected with the render camera (camera.camera, framed on the massing
+    as rendered) and their x-ranges normalised to the building's outline, as the stretches are. A
+    stretch goes to the mass in front (the one whose footprint comes lowest in the image) among those
+    whose x-range holds the stretch's middle. With rect_only, only masses still drawn as rectangles are
+    returned."""
+    if not stretches:
+        return {}
+    import numpy as np
+    from ..camera import camera
+    from ..geometry import build_building, transform_point
+    from ..spec import BuildingSpec
+    b = BuildingSpec.model_validate(spec).massing_only()
+    payload = b.build_payload()
+    g, _ = build_building(payload)
+    placement = payload.get("placement") or {}
+    proj = camera(g.bbox(placement), view, res)
+    xy = proj(np.array([transform_point(v, placement) for v in g.verts], float))
+    x0, x1 = float(xy[:, 0].min()), float(xy[:, 0].max())
+    span = max(x1 - x0, 1e-6)
+    feet = {}
+    for i, m in enumerate(b.masses):
+        if m.on_top_of is not None:
+            continue
+        P = np.array([transform_point((m.x + sx * m.width / 2, m.y + sy * m.depth / 2, 0.0), placement)
+                      for sx in (-1, 1) for sy in (-1, 1)], float)
+        q = proj(P)
+        feet[i] = ((q[:, 0].min() - x0) / span, (q[:, 0].max() - x0) / span, q[:, 1].max())
+    out: dict[int, list[dict]] = {}
+    for st in stretches:
+        mid = (st["x"][0] + st["x"][1]) / 2
+        hits = [(f[2], i) for i, f in feet.items() if f[0] - 0.03 <= mid <= f[1] + 0.03]
+        if not hits:
+            continue
+        i = max(hits)[1]
+        if not rect_only or (spec["masses"][i].get("shape") or {}).get("kind", "rect") == "rect":
+            out.setdefault(i, []).append(st)
+    return out
+
+
+def shape_candidates(spec: dict, i: int, kinds: bool = False, sides: list[int] | None = None) -> list[tuple[str, dict]]:
     """Alternatives to a shaped mass's outline, for the planner's choice of kind to be refined by renders:
     the corner size, which corners, and chamfered <-> rounded for cut corners; the number of sides and
     polygon <-> circle for round plans; the court's size for a courtyard; and a plain rectangle in case
     the planner saw a shape that is not there. Rectangular masses get none, so buildings without shapes
     are searched exactly as before. Invalid candidates (e.g. a dome left on a rectangle) are dropped.
-    The kind itself changes only with kinds=True (AgentSettings.shape_kind_search, off by default)."""
+    The kind itself changes only with kinds=True (AgentSettings.shape_kind_search, off by default).
+    `sides`, when the measured wall angles fit some side counts (measure.wall_directions), limits the
+    polygons tried to those: a 6- and an 8-sided tower differ by only a few pixels in a silhouette."""
     m = spec["masses"][i]
     cur = m.get("shape") or {}
     kind = cur.get("kind", "rect")
@@ -334,7 +419,7 @@ def shape_candidates(spec: dict, i: int, kinds: bool = False) -> list[tuple[str,
                     opts.append((f"{k} {corners} corners {c}", {"kind": k, "corner": c, "corners": corners}))
     elif kind in ("polygon", "circle"):
         if kind == "polygon" or kinds:
-            opts += [(f"polygon, {n} sides", {"kind": "polygon", "sides": n}) for n in POLYGON_SIDES]
+            opts += [(f"polygon, {n} sides", {"kind": "polygon", "sides": n}) for n in (sides or POLYGON_SIDES)]
         if kinds:
             opts.append(("circle", {"kind": "circle"}))
     elif kind == "courtyard":

@@ -11,6 +11,12 @@ count_windows(image)
     rows (storeys) and columns. Vision-language models count long rows of
     identical windows unreliably; connected-component analysis does not.
 
+wall_directions(image)
+    Reads the direction of every wall along the bottom of the building in the
+    three-quarter view, from the slope of the silhouette's lower edge and the
+    known camera. A rectangle shows only walls square to the front (0 and 90
+    degrees); a cut corner, a polygon or a curve shows walls in between.
+
 All positions are normalised to the building's bounding box in the image:
 x = 0 at the left edge, 1 at the right; z = 0 at the ground, 1 at the top.
 """
@@ -356,3 +362,180 @@ def colour_offset(render_path: str | Path, target_path: str | Path, mask: np.nda
     if not n:
         return np.zeros(3), 0
     return np.median(b[mask] - a[mask], axis=0) * 255.0, n
+
+
+# ------------------------------------------------------------------ wall directions
+# The lower edge of the silhouette in a perspective view is where the walls meet the ground. Each
+# column's local slope there, with the camera known, gives the wall's direction on the ground plane:
+# 0 degrees is parallel to the front (along x), 90 degrees a side wall (along y). The building is the
+# only thing rendered, on a transparent background, so the edge is clean.
+SQUARE_TOL = 10.0      # degrees: walls this close to 0 or 90 count as square to the front
+FACET_TOL = 8.0        # degrees: a straight wall's measured direction varies by about this much
+POLYGON_SIDES_SEEN = (5, 6, 8, 12)
+MIN_STRETCH = 0.08     # share of the building's width: shorter runs of angled wall are ignored
+
+
+def _ground_vanishing(view: str, res: int, angles: np.ndarray) -> np.ndarray:
+    """Homogeneous image vanishing points (N, 3) of ground directions at `angles` (radians from +x)."""
+    import math
+    from .camera import LENS_MM, PERSPECTIVE_VIEWS, SENSOR_MM
+    az, el = (math.radians(a) for a in PERSPECTIVE_VIEWS[view])
+    d = np.array([math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)])
+    fwd = -d
+    right = np.cross(fwd, [0.0, 0.0, 1.0])
+    right /= np.linalg.norm(right)
+    up = np.cross(right, fwd)
+    f, c = LENS_MM / SENSOR_MM * res, res / 2
+    D = np.stack([np.cos(angles), np.sin(angles), np.zeros_like(angles)], 1)
+    return np.stack([f * (D @ right) + c * (D @ fwd), -f * (D @ up) + c * (D @ fwd), D @ fwd], 1)
+
+
+def _column_directions(mask: np.ndarray, view: str) -> tuple[np.ndarray, np.ndarray]:
+    """For each silhouette column: its x and the direction (degrees, in [-45, 135)) of the wall
+    standing on the lower edge there, or NaN at steps and where no ground direction fits."""
+    res = mask.shape[1]
+    cols = np.nonzero(mask.any(axis=0))[0]
+    if cols.size < 8:
+        return cols, np.full(cols.size, np.nan)
+    bottom = mask.shape[0] - np.argmax(mask[::-1, cols], axis=0) - 0.5
+    grid = np.radians(np.arange(-45.0, 135.0, 0.5))
+    V = _ground_vanishing(view, res, grid)
+    half = max(4, res // 85)
+    out = np.full(cols.size, np.nan)
+    for k in range(cols.size):
+        lo, hi = max(0, k - half), min(cols.size, k + half + 1)
+        if hi - lo < 5 or cols[hi - 1] - cols[lo] != hi - lo - 1:
+            continue   # a gap in the silhouette
+        x, y = cols[lo:hi].astype(float), bottom[lo:hi]
+        xm = x - x.mean()
+        slope = float((xm * (y - y.mean())).sum() / (xm * xm).sum())
+        if abs(slope) > 3.0:
+            continue   # a vertical step: a wing in front, or the building's own side edge
+        p = np.array([cols[k] + 0.5, bottom[k]])
+        dirs = V[:, :2] - p[None, :] * V[:, 2:3]
+        ang = np.arctan2(dirs[:, 1], dirs[:, 0])
+        diff = np.abs((ang - np.arctan(slope) + np.pi / 2) % np.pi - np.pi / 2)
+        j = int(np.argmin(diff))
+        if diff[j] < np.radians(6.0):
+            out[k] = float(np.degrees(grid[j]))
+    return cols, out
+
+
+def _median_run(a: np.ndarray, size: int) -> np.ndarray:
+    """Median filter along a run of directions: pilasters, columns and steps at the base bend the
+    edge for a few pixels, which would otherwise split one wall into several."""
+    return ndimage.median_filter(a, size=size, mode="nearest")
+
+
+def _square(a: float) -> bool:
+    return min(abs(a), abs(a - 90.0)) <= SQUARE_TOL
+
+
+def _facets(angles: np.ndarray) -> list[tuple[float, int]]:
+    """Split a run of directions into straight walls: (direction, columns) for each run that stays
+    within FACET_TOL, in order; short transitions between walls are dropped."""
+    out: list[list[float]] = []
+    for a in angles:
+        if out and abs(a - np.median(out[-1])) <= FACET_TOL:
+            out[-1].append(a)
+        else:
+            out.append([a])
+    return [(float(np.median(r)), len(r)) for r in out]
+
+
+def polygon_sides_for(angles: list[float]) -> list[int]:
+    """Side counts (of POLYGON_SIDES_SEEN) whose wall directions, k x 360/n with a flat side to the
+    front, include every measured angle within FACET_TOL."""
+    fits = []
+    for n in POLYGON_SIDES_SEEN:
+        step = 360.0 / n
+        if all(min(a % step, step - a % step) <= FACET_TOL for a in angles):
+            fits.append(n)
+    return fits
+
+
+def wall_directions(image_path: str | Path, view: str = "three_quarter") -> dict:
+    """Wall directions along the bottom of the building in a perspective render (see the module notes).
+
+    Returns `stretches`: each run of walls that are not square to the front, with its x-range
+    (normalised to the building's bounding box, as in count_windows), its straight walls (direction
+    in degrees, 0 = parallel to the front, 90 = a side wall; share of the stretch), and a reading:
+    `cut` (one straight wall between the front and the side: a chamfered corner, or one side of a
+    polygon), `facets` (several straight walls: a polygon), or `curve` (the direction turns steadily:
+    a circle or a rounded corner). `square_share` is the share of the measured edge that is square."""
+    from .camera import PERSPECTIVE_VIEWS
+    if view not in PERSPECTIVE_VIEWS:
+        return {"view": view, "stretches": [], "square_share": None, "measured": 0}
+    rgba = np.asarray(Image.open(image_path).convert("RGBA"))
+    mask = rgba[..., 3] > 127
+    cols, ang = _column_directions(mask, view)
+    if cols.size == 0:
+        return {"view": view, "stretches": [], "square_share": None, "measured": 0}
+    x0, span = cols[0], max(1, cols[-1] + 1 - cols[0])
+    good = ~np.isnan(ang)
+    # narrower stretches are the sides of steps, stoops and bay windows, not the footprint
+    min_len = max(10, int(MIN_STRETCH * span))
+    stretches = []
+    k = 0
+    while k < cols.size:
+        if not good[k] or _square(ang[k]):
+            k += 1
+            continue
+        j = k
+        while j < cols.size and good[j] and not _square(ang[j]):
+            j += 1
+        if j - k >= min_len:
+            seg = _median_run(ang[k:j], max(3, min_len // 2) | 1)
+            facets = [(a, n) for a, n in _facets(seg) if n >= max(4, min_len // 3)]
+            covered = sum(n for _, n in facets) / (j - k)
+            steps = [abs(b[0] - a[0]) for a, b in zip(facets, facets[1:])]
+            turn = abs(float(np.median(seg[-max(1, len(seg) // 4):]) - np.median(seg[: max(1, len(seg) // 4)])))
+            if len(facets) > 1 and turn < 15.0:
+                # one straight wall whose edge is bent by pilasters or columns at its base
+                facets, covered = [(float(np.median(seg)), j - k)], 1.0
+            if len(facets) == 1 and covered >= 0.6:
+                reading = "cut"
+            elif len(facets) >= 2 and covered >= 0.6 and min(steps) >= 22.0:
+                reading = "facets"
+            else:
+                reading = "curve"
+            stretches.append({
+                "x": [round(float((cols[k] - x0) / span), 3), round(float((cols[j - 1] + 1 - x0) / span), 3)],
+                "walls": [{"angle": round(a), "share": round(n / (j - k), 2)} for a, n in facets],
+                "turn": [round(float(seg[: max(1, len(seg) // 8)].mean())), round(float(seg[-max(1, len(seg) // 8):].mean()))],
+                "reading": reading,
+                "sides": polygon_sides_for([a for a, _ in facets]) if reading != "curve" and facets else [],
+            })
+        k = j
+    measured = int(good.sum())
+    square = int(sum(1 for a in ang[good] if _square(a)))
+    return {"view": view, "stretches": stretches,
+            "square_share": round(square / measured, 3) if measured else None, "measured": measured}
+
+
+def describe_wall_directions(cues: dict) -> str:
+    """Plain-language summary of wall_directions for the agents."""
+    if not cues.get("measured"):
+        return "Wall directions: not measured (needs the three-quarter view)."
+    if not cues["stretches"]:
+        return ("Wall directions along the base (three-quarter view): every wall is square to the front "
+                "(0 or 90 degrees), as on rectangular masses. No cut, polygonal or curved walls at ground level.")
+    lines = ["Wall directions along the base (three-quarter view; 0 = parallel to the front, 90 = a side wall). "
+             "A rectangle shows only 0 and 90. Walls at other angles:"]
+    for s in cues["stretches"]:
+        where = f"x {s['x'][0]:.2f}-{s['x'][1]:.2f}"
+        walls = ", ".join(f"{w['angle']} deg" for w in s["walls"])
+        if s["reading"] == "cut":
+            sides = f" (a polygon with {' or '.join(map(str, s['sides']))} sides fits too)" if s["sides"] else ""
+            lines.append(f"- {where}: one straight wall at {walls} between the front and the side: "
+                         f"a cut (chamfered) corner{sides}.")
+        elif s["reading"] == "facets":
+            sides = (f"; these angles fit a polygon with {' or '.join(map(str, s['sides']))} sides"
+                     if s["sides"] else "")
+            lines.append(f"- {where}: {len(s['walls'])} straight walls at {walls}: a polygon{sides}.")
+        else:
+            lines.append(f"- {where}: the wall turns steadily from {s['turn'][0]} to {s['turn'][1]} deg: "
+                         "a curve (a circle, or a rounded corner if it turns through less than 90 deg).")
+    lines.append("Give the mass standing there that shape (shape.kind); the search then measures its size. "
+                 "Masses that stand on another mass's roof are not measured here.")
+    return "\n".join(lines)

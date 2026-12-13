@@ -353,6 +353,52 @@ By kind, in `planner` with the default search: rotundas, chamfered blocks and co
 
 **Limitations.** Domes and spires stand straight on the walls, with no drum, lantern or finial. The onion dome is faceted (8 rings). Columns have no entasis or fluting, and pediments have no cornice or moulding. A colonnade has no arches yet. Dormers are not built on shaped roofs, and gables do not intersect one another (a cross-shaped church roof is still two separate gables). Windows on angled and curved walls look narrow in the front view, so the window detector may count them differently; this is not measured yet. Ground masses are still checked for touching by their boxes, so a wing can touch a circle's box corner and leave a gap. Shaped masses cannot turn their facade (`facade_side`). The benchmarks were not re-run: nothing they generate or measure changed (the samplers and the search are the same), and the LLM benchmark needs an API key.
 
+### Teaching the planner shaped footprints (version 13, pba 0.9)
+
+![Three-quarter stand-in renders with the base coloured by measured wall direction](docs/wall_directions.png)
+
+*The wall-direction measurement on stand-in renders (`python -m eval.outline_cues --figure docs/wall_directions.png`). Grey: walls square to the front. Orange: a straight wall at another angle (a cut corner or a polygon side). Blue: a curve. The L plan's base is all square.*
+
+In the version 12 LLM run the planner drew the courtyard block, the chamfered block and the chapel's 6-sided tower as plain rectangles (3 of 6 kinds right). It already saw the three-quarter view, and the prompt already told it to read the shape there. Its notes show what went wrong. It called the chamfered block's side "a continuous facade" and added a separate wing to explain the window spacing that the cut corner changes. It called the hexagonal tower "a central square tower". Nothing downstream could recover: the critic prompt never mentioned outlines, and the outline search offered nothing to a rectangle. As with storeys and windows in version 2, the fix is a measurement rather than a longer prompt.
+
+- **Measurement** (`measure.wall_directions`, MCP tool `wall_directions`, read-only). The lower edge of the silhouette in the three-quarter view is where the walls meet the ground. With the camera known (`camera.PERSPECTIVE_VIEWS`), the slope of that edge in each column gives the wall's direction on the ground: 0 degrees is parallel to the front, 90 is a side wall. A rectangle, and any L, T or U plan of rectangles, shows only 0 and 90. A stretch of wall at other angles is read as a **cut** (one straight wall: a chamfered corner or one side of a polygon), **facets** (several straight walls: a polygon) or a **curve** (the direction turns steadily). The angles also give the polygon side counts that fit: a wall at 45 degrees fits 8 sides, and one at 60 fits 6 or 12. Stretches narrower than 8% of the building are ignored, because these are the sides of steps, stoops and bay windows. It takes about 20 ms per image.
+- **Agents.** The planner and the massing critic get the measurement as text, as they get the window rows. The conventions prompt now says what a rectangle, a cut corner, a polygon, a curve and a courtyard look like in the three-quarter view, and not to explain a cut corner with an extra wing. The planner's answer has a new `outline_check` field: one line per mass on the walls it sees at the corners, written before it chooses the shape. The critic may change shapes, and it is told when the target's measured walls are not square where the massing has a rectangle.
+- **Search** (`search.cue_masses`, `search.cue_shapes`, part of the outline search). Each measured stretch is assigned to the ground mass in front of it, by projecting the footprints with the render camera. A mass the planner left as a rectangle is offered shapes only where a stretch falls on it: chamfered corners or the polygons that fit for a cut, rounded corners or a circle for a curve. Gable and mansard roofs become hips of the same height, because shaped masses cannot take them. If the mass takes a shape, its roof type is searched again, now with domes and spires, but not spires lower than 0.8 × the base, which look like hips. On masses already shaped, polygons are tried only with the side counts that fit. Where the measurement contradicts the planner's kind (a "circle" with straight walls, a "polygon" that curves), the neighbouring kinds are tried for that mass, as `shape_kind_search` does for every mass. Rectangular buildings show no stretches, so they are searched exactly as before (a test compares the renders and results). Switches: `AgentSettings.wall_cues` and `cue_shape_search`, both on.
+
+**Measurement accuracy** (`python -m eval.outline_cues`). A building is flagged when the measurement finds any wall that is not square to the front:
+
+| Images | Shaped (should be flagged) | Reading fits the kind | Rectangles and building types (should not be flagged) |
+|---|---|---|---|
+| Blender targets of the version 12 runs: 6 shaped, 24 quick benchmark | 5/5 | 5/5 | 0/24 |
+| Stand-in renders, seed 0 (10 of each kind) | 50/50 | 50/50 | 0/100 |
+| Stand-in renders, seed 1 (held out) | 50/50 | 49/50 | 0/100 |
+
+The thresholds were set on seed 0 and the Blender targets, and seed 1 was then run unchanged. **Courtyards are not counted above, because this measurement cannot see them:** their outline is a rectangle (0 of 1 Blender and 0 of 20 stand-in courtyards flagged). For courtyards, only the prompt has changed.
+
+**Offline benchmark** (`python -m eval.shaped`, the 18 buildings of version 12, no LLM). The new scenario `rect` is the version 12 LLM failure: every shaped mass drawn as a plain rectangle in its box, with the same size and colour noise as `planner`. Scores are buildings out of 18:
+
+| Start | Version | Kinds right | Kinds and proportions right | Roof types right | Renders |
+|---|---|---|---|---|---|
+| true | 12 | 18 | 17 | 15 | 154 |
+| true | 13 | 18 | 17 | 15 | 153 |
+| planner | 12 | 18 | 12 | 16 | 155 |
+| planner | 13 | 18 | **16** | 16 | 154 |
+| swapped | 12 | 3 | 1 | 12 | 162 |
+| swapped | 13 | **9** | **7** | 12 | 167 |
+| rect | 12 (`--off cue_shape_search`) | 0 | 0 | 9 | 177 |
+| rect | 13 | **13** | **11** | **14** | 199 |
+
+- **From rectangles**, 13 of the 15 buildings whose shape shows at the base get the right kind: every rotunda, pavilion, chamfered block and chapel. Courtyards (3) cannot be seen. Two corner towers stay wrong. One stands at the left corner, where its angled walls face away from the camera. The other is a circle found as a square with large rounded front corners. Roofs improve from 9 to 14, because a tower that becomes a polygon can then be given its spire or dome.
+- **Polygon sides are now found** (`planner` 12 → 16 with proportions right). Version 12 picked 5 or 12 sides about as often as the truth, because a 6-sided and an 8-sided tower differ by a few pixels in a silhouette. The measured angles leave one or two side counts to try. All 3 pavilions and 2 of 3 chapel towers now have the right number of sides.
+- **Confused kinds are partly fixed** (`swapped` 3 → 9 kinds). This is about as many as the ungated kind search fixed in version 12 (10), but here it does not break right kinds: `true` and `planner` keep all 18.
+- A first version searched the roof again after a new outline with every roof type. It found low "spires" (a 3–5 m cone on a 14–22 m base, which looks like a hip) on 3 buildings whose roofs were hips (roofs 11 of 18). Only spires at least 0.8 × the base are now tried there.
+
+**Rectangular buildings are unchanged.** The wing-roof benchmark (`python -m eval.wing_roofs --scenario visible`, 36 L, T and U plans) gives 26 of 36 roof sets, L 10, T 8 and U 8, with 273 renders on average, the same as version 11. None of its buildings shows an angled wall, so no shape is offered.
+
+**Not yet measured with the LLM.** The LLM benchmark needs an API key and Blender. The quick benchmark and the 6 shaped Blender targets will be re-run on the machine that ran version 12, and the results added here.
+
+**Limitations.** The measurement reads the base of the three-quarter view only. It does not see masses standing on another mass's roof, angled walls on the left of a building (they face away from the camera), or courtyards. It assumes the render camera, so on a photograph from another angle the directions are wrong. A real photo would need the camera estimated first, and its shadows and textures would make the silhouette edge noisier. Rounded corners and circles both read as curves, and the outline search tells them apart by silhouette, which fails on one corner tower.
+
 ## Quick start
 
 Requires Python 3.10+, Blender 4.x and an OpenAI API key for a vision-capable model.
@@ -412,6 +458,7 @@ python -m eval.run_eval --out eval/results           # add --limit 6 for a quick
 | `compare_to_target` | read-only | Silhouette IoU, SSIM, combined score |
 | `diagnose_difference` | sandboxed | Overlay image and where the silhouettes differ |
 | `count_windows` | read-only | Window rows, columns and spacing in a front view |
+| `wall_directions` | read-only | Directions of the walls along the base in the three-quarter view (cut corners, polygons, curves) |
 | `score_variants` | sandboxed | Render and score up to 40 candidates in one Blender process |
 | `export_blend` | destructive | Save a `.blend` (the agent asks a human first) |
 
@@ -420,7 +467,7 @@ python -m eval.run_eval --out eval/results           # add --limit 6 for a quick
 ```
 pba/spec.py            building specification (Pydantic), validation, sampler, evaluation report
 pba/mcp_server.py      MCP server exposing Blender
-pba/measure.py         window detection, silhouette diagnosis, detail error
+pba/measure.py         window detection, silhouette diagnosis, detail error, wall directions
 pba/metrics.py         IoU + SSIM
 pba/geometry.py        building geometry in plain Python: one merged mesh per building, no Blender needed
 pba/footprint.py       footprint outlines for shaped masses (chamfered, rounded, polygon, circle, courtyard)
@@ -429,7 +476,7 @@ pba/stress.py          district-scale stress test: many placed buildings in one 
 pba/agent/             LangGraph graph, agent nodes, prompts, search candidates, MCP client, LLM adapter
 blender/               mesh writing and rendering script (runs inside Blender)
 eval/                  benchmark generation and evaluation
-tests/                 484 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
+tests/                 515 tests: geometry, fake renderer, real-mesh stand-in renderer, scripted LLM,
                        real Blender fixtures
 ```
 
@@ -452,7 +499,7 @@ This is the foundation of the companion project [agentic-procedural-urban](https
 
 ## Limitations and next steps
 
-- Shaped footprints (version 12): polygon side counts are not recovered from renders (offline, 0 of 3 chapel towers), and the shaped benchmark has only been run offline, without the LLM.
+- Shaped footprints: courtyards cannot be measured (their outline is a rectangle) and depend on the planner seeing the court. Version 13 measures polygon sides and finds shapes the planner drew as rectangles offline. It has not yet been run with the LLM.
 - U plans with identical wings; roof types (59%) and windows per floor (59%) remain the weakest metrics. Version 11 pairs the U wings and measures colours (offline: 25 → 26–28 of 36 roof sets correct from planner-style massings); the LLM benchmark has not been re-run since.
 - When a critic or the detail planner cannot produce a valid spec after 3 repairs, the run now keeps the last valid spec (the best massing, or the fixed massing with blank details for the render-and-test feature search to fill in) and carries on; `--no-fallback` restores the old behaviour. The massing planner has no earlier spec, so a failure there still stops the run. The results table above predates this change and has not been re-run.
 - Synthetic targets only. Real facade photos would need segmentation for the silhouette.

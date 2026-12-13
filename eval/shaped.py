@@ -15,6 +15,9 @@ changed as follows:
             (corner 0.2 on all corners, 8 sides, court 0.5), widths and depths +-8%, colours +-25 levels
   swapped   as planner, and the kind confused with its neighbour: chamfered <-> rounded, a polygon
             drawn as a circle and a circle as an octagon
+  rect      as planner, but every shaped mass drawn as a plain rectangle in its box, as the LLM planner
+            did with half the kinds in the version 12 run (version 13: the wall-direction measurement
+            decides which rectangles the outline search may give a shape)
 
 Scored per building: the footprint kinds (each mass paired with the true mass nearest its centre),
 their proportions (corner and court within 0.06 of the truth, sides exact, the same corners), and the
@@ -43,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.mesh_runner import MeshRunner, render_payload  # noqa: E402
 
 FLAT = {"type": "flat", "height": 0.0, "ridge_axis": "x", "parapet_height": 0.6, "profile": None}
-SCENARIOS = ("true", "planner", "swapped")
+SCENARIOS = ("true", "planner", "swapped", "rect")
 DEFAULTS = {"corner": 0.2, "corners": "all", "sides": 8, "court": 0.5}
 SWAP = {"chamfered": "rounded", "rounded": "chamfered", "polygon": "circle", "circle": "polygon"}
 
@@ -74,7 +77,7 @@ def start_massing(truth: BuildingSpec, scenario: str, rng: random.Random) -> dic
         shape = m.get("shape")
         if shape and shape["kind"] != "rect":
             kind = SWAP.get(shape["kind"], shape["kind"]) if scenario == "swapped" else shape["kind"]
-            m["shape"] = {"kind": kind, **DEFAULTS}
+            m["shape"] = None if scenario == "rect" else {"kind": kind, **DEFAULTS}
         for k in ("width", "depth"):
             m[k] = round(m[k] * (1 + rng.uniform(-0.08, 0.08)), 2)
     if scenario != "true":
